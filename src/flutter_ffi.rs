@@ -993,6 +993,20 @@ pub fn main_get_http_status(url: String) -> Option<String> {
 }
 
 fn q2_live_option(key: &str) -> Option<String> {
+    if key == "q2-net-error" {
+        return Some(hbb_common::config::LocalConfig::get_flutter_option(key));
+    }
+    if key == "q2-log-path" {
+        let stored = get_option(key);
+        if !stored.is_empty() {
+            return Some(stored);
+        }
+        return Some(
+            hbb_common::config::Config::log_path()
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
     if key == "q2-local-panels" {
         #[cfg(windows)]
         let panels = crate::q2_local::read_panels();
@@ -1019,11 +1033,18 @@ fn q2_live_option(key: &str) -> Option<String> {
         return Some(json);
     }
     if let Some(mac_str) = key.strip_prefix("q2-wake-peer:") {
-        if let Some(mac) = q2_wake::MacAddr::parse(mac_str.trim()) {
-            let ok = q2_wake::send_magic_packet(mac).is_ok();
-            return Some(if ok { "OK".to_owned() } else { "ERR".to_owned() });
+        let mac_str = mac_str.trim();
+        if mac_str.parse::<std::net::IpAddr>().is_ok() {
+            return Some("ERR".to_owned());
         }
-        return Some("ERR".to_owned());
+        let Some(mac) = q2_wake::MacAddr::parse(mac_str) else {
+            return Some("ERR".to_owned());
+        };
+        if !crate::q2_peers::paired_peer_has_mac(mac) {
+            return Some("ERR".to_owned());
+        }
+        let ok = q2_wake::send_magic_packet(mac).is_ok();
+        return Some(if ok { "OK".to_owned() } else { "ERR".to_owned() });
     }
     None
 }

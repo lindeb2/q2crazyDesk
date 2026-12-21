@@ -75,6 +75,28 @@ pub fn apply_whitelist() {
     Config::set_option("whitelist".to_owned(), whitelist_for(&paired));
 }
 
+/// True when `mac` is stored for a paired Tailscale peer, either in
+/// `q2-device-macs` (`ip=mac`) or `q2-wol-mac-<ip>`.
+pub fn paired_peer_has_mac(mac: q2_wake::MacAddr) -> bool {
+    if let Some(id) = q2_wake::peer_for_mac(&Config::get_option("q2-device-macs"), mac) {
+        if is_paired_peer(id) {
+            return true;
+        }
+    }
+    let paired = Config::get_option(PAIRED_KEY);
+    for id in paired.split(',') {
+        let id = id.trim();
+        if id.is_empty() || !is_paired_peer(id) {
+            continue;
+        }
+        let stored = Config::get_option(&format!("q2-wol-mac-{id}"));
+        if q2_wake::MacAddr::parse(stored.trim()) == Some(mac) {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn is_paired_peer(ip: &str) -> bool {
     // `ip` is the socket address, never a name the client typed.
     let Ok(addr) = ip.parse::<Ipv4Addr>() else {

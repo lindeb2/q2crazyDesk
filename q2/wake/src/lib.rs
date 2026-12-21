@@ -19,6 +19,24 @@ impl MacAddr {
     }
 }
 
+/// The peer id in `id=mac` entries whose MAC is `mac`.
+pub fn peer_for_mac(device_macs: &str, mac: MacAddr) -> Option<&str> {
+    for part in device_macs.split(',') {
+        let item = part.trim();
+        let Some((id, raw)) = item.split_once('=') else {
+            continue;
+        };
+        let id = id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        if MacAddr::parse(raw.trim()) == Some(mac) {
+            return Some(id);
+        }
+    }
+    None
+}
+
 /// 6 × 0xFF followed by the MAC repeated 16 times.
 pub fn magic_packet(mac: MacAddr) -> [u8; 102] {
     let mut pkt = [0u8; 102];
@@ -85,6 +103,17 @@ mod tests {
             [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]
         );
         assert!(MacAddr::parse("not-a-mac").is_none());
+    }
+
+    #[test]
+    fn peer_for_mac_matches_one_entry() {
+        let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
+        assert_eq!(
+            peer_for_mac("100.64.0.2=AA:BB:CC:DD:EE:FF,100.90.0.3=11:22:33:44:55:66", mac),
+            Some("100.64.0.2")
+        );
+        assert_eq!(peer_for_mac("not-a-pair", mac), None);
+        assert_eq!(peer_for_mac("100.64.0.2=00:11:22:33:44:55", mac), None);
     }
 
     #[test]
