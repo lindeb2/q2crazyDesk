@@ -383,6 +383,18 @@ mod tests {
     }
 
     #[test]
+    fn an_unpaired_peer_cannot_read_layout_or_wake() {
+        let server = start(false, vec![panel(0, 1920, 1080, 521.0, 293.0)]);
+        let addr = server.local_addr();
+        assert!(fetch_monitors(addr, Duration::from_secs(2)).is_err());
+        assert!(fetch_layout(addr, Duration::from_secs(2)).is_err());
+        assert!(send_wake_relay(addr, Duration::from_secs(2), [1, 2, 3, 4, 5, 6]).is_err());
+        let doc = Versioned::new(q2_layout::DeviceId("intruder".into()), Canvas::new());
+        assert!(push_layout(addr, Duration::from_secs(2), doc).is_err());
+        server.stop();
+    }
+
+    #[test]
     fn layout_sync_fetch_and_push() {
         use std::sync::Mutex;
         use q2_layout::DeviceId;

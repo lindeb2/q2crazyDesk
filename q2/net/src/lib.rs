@@ -1,9 +1,11 @@
 //! Tailscale peer list and the 100.64.0.0/10 filter (R-NET).
 
-use std::io;
+use std::io::{self, Read};
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Deserializer};
 
@@ -113,6 +115,14 @@ pub fn is_paired_ip(csv: &str, ip: Ipv4Addr) -> bool {
         .any(|paired| paired == ip)
 }
 
+/// Passwordless login, monitor sync, wake, and control claims.
+///
+/// An empty list allows nobody. A LAN or loopback address is refused even when
+/// it was written into the list. Only an explicit paired Tailscale IPv4 passes.
+pub fn service_allowed(paired_csv: &str, ip: Ipv4Addr) -> bool {
+    is_paired_ip(paired_csv, ip)
+}
+
 pub fn parse_status_json(json: &str) -> Result<Status, serde_json::Error> {
     let status: StatusJson = serde_json::from_str(json)?;
     let mut peers = Vec::new();
@@ -197,6 +207,7 @@ pub fn connect_ip(peer: &Peer) -> Option<Ipv4Addr> {
 #[derive(Debug)]
 pub enum NetError {
     TailscaleNotRunning,
+    TimedOut,
     Io(io::Error),
     Json(serde_json::Error),
     NoJson,
@@ -209,6 +220,7 @@ impl std::fmt::Display for NetError {
                 f,
                 "Tailscale is not running. Install it from https://tailscale.com/download and sign in to your personal tailnet."
             ),
+            NetError::TimedOut => write!(f, "Tailscale did not answer. Check that it is running."),
             NetError::Io(e) => write!(f, "tailscale: {e}"),
             NetError::Json(e) => write!(f, "tailscale status --json: {e}"),
             NetError::NoJson => write!(f, "Tailscale returned no status"),
@@ -216,9 +228,15 @@ impl std::fmt::Display for NetError {
     }
 }
 
+const STATUS_TIMEOUT: Duration = Duration::from_secs(4);
+const STATUS_MAX_BYTES: u64 = 1024 * 1024;
+
 fn tailscale_status() -> io::Result<std::process::Output> {
     let mut cmd = Command::new(tailscale_bin());
     cmd.args(["status", "--json"]);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     // Without a terminal, the Mac app binary opens the GUI and prints nothing.
     #[cfg(target_os = "macos")]
     cmd.env("TAILSCALE_BE_CLI", "1");
@@ -228,7 +246,51 @@ fn tailscale_status() -> io::Result<std::process::Output> {
         // CREATE_NO_WINDOW. A console child of this GUI app otherwise flashes a terminal.
         cmd.creation_flags(0x08000000);
     }
-    cmd.output()
+    let mut child = cmd.spawn()?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_thread = thread::spawn(move || read_limited(stdout));
+    let err_thread = thread::spawn(move || read_limited(stderr));
+    let deadline = Instant::now() + STATUS_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_thread.join();
+                let _ = err_thread.join();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "tailscale status timed out",
+                ));
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(30)),
+            Err(err) => {
+                let _ = child.kill();
+                let _ = out_thread.join();
+                let _ = err_thread.join();
+                return Err(err);
+            }
+        }
+    };
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn read_limited<R: Read>(pipe: Option<R>) -> Vec<u8> {
+    let Some(pipe) = pipe else {
+        return Vec::new();
+    };
+    let mut buf = Vec::new();
+    let mut limited = pipe.take(STATUS_MAX_BYTES);
+    let _ = limited.read_to_end(&mut buf);
+    buf
 }
 
 fn json_object(text: &str) -> &str {
@@ -251,6 +313,9 @@ pub fn read_status() -> Result<Status, NetError> {
         Ok(o) => o,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Err(NetError::TailscaleNotRunning);
+        }
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            return Err(NetError::TimedOut);
         }
         Err(e) => return Err(NetError::Io(e)),
     };
@@ -295,6 +360,26 @@ mod tests {
         assert!(!is_paired_ip(list, Ipv4Addr::new(100, 90, 0, 3)));
         assert!(!is_paired_ip(list, Ipv4Addr::new(10, 0, 0, 2)));
         assert!(!is_paired_ip("10.0.0.2", Ipv4Addr::new(10, 0, 0, 2)));
+    }
+
+    #[test]
+    fn unpaired_lan_and_empty_list_cannot_use_the_service() {
+        assert!(!service_allowed("", Ipv4Addr::new(100, 64, 0, 2)));
+        assert!(!service_allowed("100.64.0.2", Ipv4Addr::new(100, 64, 0, 3)));
+        assert!(!service_allowed(
+            "192.168.1.9,10.0.0.2",
+            Ipv4Addr::new(192, 168, 1, 9)
+        ));
+        assert!(!service_allowed(
+            "100.64.0.2,192.168.1.9",
+            Ipv4Addr::new(192, 168, 1, 9)
+        ));
+        assert!(!service_allowed("100.64.0.2", Ipv4Addr::new(127, 0, 0, 1)));
+        assert!(!service_allowed("0.0.0.0", Ipv4Addr::new(0, 0, 0, 0)));
+        assert!(service_allowed(
+            "100.64.0.2, 100.90.1.8",
+            Ipv4Addr::new(100, 90, 1, 8)
+        ));
     }
 
     #[test]

@@ -13,6 +13,12 @@ use q2_net::{self, Peer};
 
 const NET_ERROR_KEY: &str = "q2-net-error";
 pub const PAIRED_KEY: &str = "q2-paired";
+
+/// q2 peers come from Tailscale. The LAN broadcast listener is not started.
+pub fn lan_discovery_allowed() -> bool {
+    false
+}
+
 const REFRESH_GAP: Duration = Duration::from_secs(10);
 
 static LAST_REFRESH: Mutex<Option<Instant>> = Mutex::new(None);
@@ -20,10 +26,8 @@ static TAILSCALE_RUNNING: Mutex<bool> = Mutex::new(false);
 static TAILSCALE_ONLINE: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
 
 pub fn is_tailscale_running() -> bool {
-    let last = *LAST_REFRESH.lock().unwrap();
-    if last.is_none() {
-        refresh();
-    }
+    // The background refresh owns the Tailscale CLI. Calling it here blocked the
+    // UI status poll, so the one-time password stayed on "Generating ...".
     *TAILSCALE_RUNNING.lock().unwrap()
 }
 
@@ -61,17 +65,8 @@ pub fn query_onlines(ids: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) 
 }
 
 pub fn whitelist_for(paired_csv: &str) -> String {
-    if paired_csv.trim().is_empty() {
-        let peers = LanPeers::load().peers;
-        let ips: Vec<String> = peers
-            .into_iter()
-            .filter(|p| is_tailscale_peer_id(&p.id))
-            .map(|p| p.id)
-            .collect();
-        if !ips.is_empty() {
-            return ips.join(",");
-        }
-    }
+    // An empty pair list must not become "every discovered Tailscale peer".
+    // RustDesk treats an empty whitelist as allow-all, so the fallback is loopback.
     q2_net::paired_whitelist(paired_csv)
 }
 
@@ -81,23 +76,18 @@ pub fn apply_whitelist() {
 }
 
 pub fn is_paired_peer(ip: &str) -> bool {
+    // `ip` is the socket address, never a name the client typed.
     let Ok(addr) = ip.parse::<Ipv4Addr>() else {
         return false;
     };
-    if !q2_net::is_tailscale_ip(addr) {
-        return false;
-    }
-    let paired = Config::get_option(PAIRED_KEY);
-    if paired.trim().is_empty() {
-        return true;
-    }
-    q2_net::is_paired_ip(&paired, addr)
+    q2_net::service_allowed(&Config::get_option(PAIRED_KEY), addr)
 }
 
 pub fn refresh() {
     if !refresh_due() {
         return;
     }
+    apply_whitelist();
     match q2_net::read_status() {
         Ok(status) => {
             let message = q2_net::status_message(&status).unwrap_or_default();
@@ -106,6 +96,10 @@ pub fn refresh() {
             store_peers(&status.peers);
         }
         Err(err) => {
+            let already_up = *TAILSCALE_RUNNING.lock().unwrap();
+            if matches!(err, q2_net::NetError::TimedOut) && already_up {
+                return;
+            }
             *TAILSCALE_RUNNING.lock().unwrap() = false;
             let down = matches!(err, q2_net::NetError::TailscaleNotRunning);
             LocalConfig::set_flutter_option(NET_ERROR_KEY.to_owned(), err.to_string());
@@ -118,14 +112,27 @@ pub fn refresh() {
 }
 
 fn store_peers(status: &[Peer]) {
+    let local_ips: Vec<Ipv4Addr> = status
+        .iter()
+        .filter(|p| p.this_machine)
+        .filter_map(|p| q2_net::connect_ip(p))
+        .collect();
     {
         let mut map = TAILSCALE_ONLINE.lock().unwrap();
         let entries = map.get_or_insert_with(HashMap::new);
         entries.clear();
         for remote in status.iter().filter(|p| !p.this_machine) {
             if let Some(ip) = q2_net::connect_ip(remote) {
+                if local_ips.contains(&ip) {
+                    continue;
+                }
                 entries.insert(ip.to_string(), remote.online);
             }
+        }
+        // This computer is up whenever Tailscale listed it. A query for its
+        // own 100.x address must not come back offline (orange dot).
+        for ip in &local_ips {
+            entries.insert(ip.to_string(), true);
         }
     }
     let mut peers = LanPeers::load().peers;
@@ -134,6 +141,9 @@ fn store_peers(status: &[Peer]) {
         let Some(ip) = q2_net::connect_ip(remote) else {
             continue;
         };
+        if local_ips.contains(&ip) {
+            continue;
+        }
         seen.push(ip);
         let id = ip.to_string();
         if let Some(existing) = peers.iter_mut().find(|p| p.id == id) {
@@ -144,6 +154,7 @@ fn store_peers(status: &[Peer]) {
             peers.insert(0, peer);
         }
     }
+    peers.retain(|peer| !local_ips.iter().any(|ip| ip.to_string() == peer.id));
     for peer in peers.iter_mut() {
         if is_tailscale_peer_id(&peer.id) && !seen.iter().any(|ip| ip.to_string() == peer.id) {
             peer.online = false;

@@ -59,12 +59,12 @@ fn notify_layout_updated() {
     crate::flutter_ffi::main_on_layout_updated();
 }
 
-/// Broadcast the layout document to all online discovered peers.
+/// Broadcast the layout document to paired online peers.
 pub fn broadcast_layout(doc: &Versioned<Canvas>) {
     save_layout(doc);
     let peers = LanPeers::load().peers;
     for peer in peers {
-        if peer.online {
+        if peer.online && crate::q2_peers::is_paired_peer(&peer.id) {
             if let Ok(ip) = peer.id.parse::<IpAddr>() {
                 let addr = SocketAddr::new(ip, service::PORT);
                 let doc_clone = doc.clone();
@@ -90,10 +90,11 @@ pub fn sync_layout_with_peer(addr: SocketAddr, timeout: Duration) {
     }
 }
 
-/// Tailscale addresses in 100.64.0.0/10 are answered.
+/// Paired Tailscale addresses only. The socket is on every interface so the
+/// tailnet address can connect; the source address is what authorizes it.
 pub fn paired_allow() -> Allow {
     Arc::new(|ip| match ip {
-        IpAddr::V4(v4) => q2_net::is_tailscale_ip(v4),
+        IpAddr::V4(v4) => crate::q2_peers::is_paired_peer(&v4.to_string()),
         IpAddr::V6(_) => false,
     })
 }

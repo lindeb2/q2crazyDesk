@@ -992,11 +992,7 @@ pub fn main_get_http_status(url: String) -> Option<String> {
     get_async_http_status(url)
 }
 
-pub fn main_get_option(key: String) -> String {
-    get_option(key)
-}
-
-pub fn main_get_option_sync(key: String) -> SyncReturn<String> {
+fn q2_live_option(key: &str) -> Option<String> {
     if key == "q2-local-panels" {
         #[cfg(windows)]
         let panels = crate::q2_local::read_panels();
@@ -1005,23 +1001,43 @@ pub fn main_get_option_sync(key: String) -> SyncReturn<String> {
         #[cfg(not(any(windows, target_os = "macos")))]
         let panels: Vec<q2_layout::OsPanel> = Vec::new();
         let json = serde_json::to_string(&panels).unwrap_or_else(|_| "[]".to_owned());
-        return SyncReturn(json);
+        return Some(json);
     }
     if let Some(peer_ip) = key.strip_prefix("q2-peer-monitors:") {
-        if let Ok(ip) = peer_ip.trim().parse::<std::net::IpAddr>() {
-            let addr = std::net::SocketAddr::new(ip, q2_sync::service::PORT);
-            let panels = q2_sync::service::fetch_monitors(addr, std::time::Duration::from_millis(1500)).unwrap_or_default();
-            let json = serde_json::to_string(&panels).unwrap_or_else(|_| "[]".to_owned());
-            return SyncReturn(json);
+        let peer_ip = peer_ip.trim();
+        if !crate::q2_peers::is_paired_peer(peer_ip) {
+            return Some("[]".to_owned());
         }
-        return SyncReturn("[]".to_owned());
+        let Ok(ip) = peer_ip.parse::<std::net::IpAddr>() else {
+            return Some("[]".to_owned());
+        };
+        let addr = std::net::SocketAddr::new(ip, q2_sync::service::PORT);
+        let panels =
+            q2_sync::service::fetch_monitors(addr, std::time::Duration::from_millis(1500))
+                .unwrap_or_default();
+        let json = serde_json::to_string(&panels).unwrap_or_else(|_| "[]".to_owned());
+        return Some(json);
     }
     if let Some(mac_str) = key.strip_prefix("q2-wake-peer:") {
         if let Some(mac) = q2_wake::MacAddr::parse(mac_str.trim()) {
             let ok = q2_wake::send_magic_packet(mac).is_ok();
-            return SyncReturn(if ok { "OK".to_owned() } else { "ERR".to_owned() });
+            return Some(if ok { "OK".to_owned() } else { "ERR".to_owned() });
         }
-        return SyncReturn("ERR".to_owned());
+        return Some("ERR".to_owned());
+    }
+    None
+}
+
+pub fn main_get_option(key: String) -> String {
+    if let Some(value) = q2_live_option(&key) {
+        return value;
+    }
+    get_option(key)
+}
+
+pub fn main_get_option_sync(key: String) -> SyncReturn<String> {
+    if let Some(value) = q2_live_option(&key) {
+        return SyncReturn(value);
     }
     SyncReturn(get_option(key))
 }
