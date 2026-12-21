@@ -992,11 +992,21 @@ pub fn main_get_http_status(url: String) -> Option<String> {
     get_async_http_status(url)
 }
 
-pub fn main_get_option(key: String) -> String {
-    get_option(key)
-}
-
-pub fn main_get_option_sync(key: String) -> SyncReturn<String> {
+fn q2_live_option(key: &str) -> Option<String> {
+    if key == "q2-net-error" {
+        return Some(hbb_common::config::LocalConfig::get_flutter_option(key));
+    }
+    if key == "q2-log-path" {
+        let stored = get_option(key);
+        if !stored.is_empty() {
+            return Some(stored);
+        }
+        return Some(
+            hbb_common::config::Config::log_path()
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
     if key == "q2-local-panels" {
         #[cfg(windows)]
         let panels = crate::q2_local::read_panels();
@@ -1005,23 +1015,50 @@ pub fn main_get_option_sync(key: String) -> SyncReturn<String> {
         #[cfg(not(any(windows, target_os = "macos")))]
         let panels: Vec<q2_layout::OsPanel> = Vec::new();
         let json = serde_json::to_string(&panels).unwrap_or_else(|_| "[]".to_owned());
-        return SyncReturn(json);
+        return Some(json);
     }
     if let Some(peer_ip) = key.strip_prefix("q2-peer-monitors:") {
-        if let Ok(ip) = peer_ip.trim().parse::<std::net::IpAddr>() {
-            let addr = std::net::SocketAddr::new(ip, q2_sync::service::PORT);
-            let panels = q2_sync::service::fetch_monitors(addr, std::time::Duration::from_millis(1500)).unwrap_or_default();
-            let json = serde_json::to_string(&panels).unwrap_or_else(|_| "[]".to_owned());
-            return SyncReturn(json);
+        let peer_ip = peer_ip.trim();
+        if !crate::q2_peers::is_paired_peer(peer_ip) {
+            return Some("[]".to_owned());
         }
-        return SyncReturn("[]".to_owned());
+        let Ok(ip) = peer_ip.parse::<std::net::IpAddr>() else {
+            return Some("[]".to_owned());
+        };
+        let addr = std::net::SocketAddr::new(ip, q2_sync::service::PORT);
+        let panels =
+            q2_sync::service::fetch_monitors(addr, std::time::Duration::from_millis(1500))
+                .unwrap_or_default();
+        let json = serde_json::to_string(&panels).unwrap_or_else(|_| "[]".to_owned());
+        return Some(json);
     }
     if let Some(mac_str) = key.strip_prefix("q2-wake-peer:") {
-        if let Some(mac) = q2_wake::MacAddr::parse(mac_str.trim()) {
-            let ok = q2_wake::send_magic_packet(mac).is_ok();
-            return SyncReturn(if ok { "OK".to_owned() } else { "ERR".to_owned() });
+        let mac_str = mac_str.trim();
+        if mac_str.parse::<std::net::IpAddr>().is_ok() {
+            return Some("ERR".to_owned());
         }
-        return SyncReturn("ERR".to_owned());
+        let Some(mac) = q2_wake::MacAddr::parse(mac_str) else {
+            return Some("ERR".to_owned());
+        };
+        if !crate::q2_peers::paired_peer_has_mac(mac) {
+            return Some("ERR".to_owned());
+        }
+        let ok = q2_wake::send_magic_packet(mac).is_ok();
+        return Some(if ok { "OK".to_owned() } else { "ERR".to_owned() });
+    }
+    None
+}
+
+pub fn main_get_option(key: String) -> String {
+    if let Some(value) = q2_live_option(&key) {
+        return value;
+    }
+    get_option(key)
+}
+
+pub fn main_get_option_sync(key: String) -> SyncReturn<String> {
+    if let Some(value) = q2_live_option(&key) {
+        return SyncReturn(value);
     }
     SyncReturn(get_option(key))
 }
@@ -1032,7 +1069,6 @@ pub fn main_get_error() -> String {
 
 pub fn main_set_option(key: String, value: String) {
     if key == "q2-layout-doc" {
-        set_option(key, value.clone());
         let doc_opt = serde_json::from_str::<q2_sync::Versioned<q2_layout::Canvas>>(&value)
             .ok()
             .or_else(|| {
@@ -1051,7 +1087,13 @@ pub fn main_set_option(key: String, value: String) {
                 }
             });
         if let Some(doc) = doc_opt {
-            crate::q2_service::broadcast_layout(&doc);
+            if doc.version >= 1
+                && doc.version <= 1_000_000_000
+                && q2_layout::canvas_acceptable(&doc.value)
+            {
+                set_option(key, value);
+                crate::q2_service::broadcast_layout(&doc);
+            }
         }
         return;
     }

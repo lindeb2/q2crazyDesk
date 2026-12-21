@@ -12,11 +12,11 @@
 //! ([`Capture`]) follows the deltas on the target's display, and absolute
 //! target pixels are sent, so the target never has to guess about clamping.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use q2_layout::{
-    auto_link, canvas_from_os_panels, try_cross, Canvas, DeviceId, Edge, Monitor, MonitorId,
-    OsPanel, SizeMm, SizePx, DEFAULT_GAP_MM, EDGE_EPS_MM,
+    auto_link, canvas_from_os_panels, try_cross, Canvas, DeviceId, Edge, EdgeLink, Monitor,
+    MonitorId, OsPanel, Placement, SizeMm, SizePx, DEFAULT_GAP_MM, EDGE_EPS_MM,
 };
 
 use q2_keys::{remap_windows_key, OsFamily, PhysKey, FAKE_ALTGR_CTRL_SCAN};
@@ -121,9 +121,19 @@ enum State {
     Captured(Captured),
 }
 
+#[derive(Clone, Copy)]
+struct Remote {
+    os: OsFamily,
+    ready: bool,
+}
+
 pub struct Beside {
     panels: Vec<OsPanel>,
     target: Option<Target>,
+    /// Saved canvas from `q2-layout-doc`. When set, it replaces the interim
+    /// "first peer on the right" layout.
+    saved: Option<Canvas>,
+    remotes: BTreeMap<String, Remote>,
     ready: bool,
     canvas: Canvas,
     state: State,
@@ -152,6 +162,8 @@ impl Beside {
         Self {
             panels: Vec::new(),
             target: None,
+            saved: None,
+            remotes: BTreeMap::new(),
             ready: false,
             canvas: Canvas::new(),
             state: State::Local,
@@ -186,9 +198,65 @@ impl Beside {
     }
 
     /// The peer that sits to the right of the rightmost local monitor.
+    /// Ignored for geometry while a saved layout is installed.
     pub fn set_target(&mut self, target: Option<Target>) {
         self.target = target;
         self.rebuild();
+    }
+
+    /// Install the canvas the editor saved. `None` restores the interim layout.
+    /// A live edit while captured returns control, because the links under the
+    /// cursor may have changed.
+    pub fn set_saved_layout(&mut self, canvas: Option<Canvas>) -> Vec<Out> {
+        let next = canvas.and_then(|canvas| {
+            let has_local = canvas.monitors.iter().any(|m| m.id.device.0 == LOCAL);
+            let has_remote = canvas.monitors.iter().any(|m| m.id.device.0 != LOCAL);
+            if has_local && has_remote {
+                Some(with_reverse_links(canvas))
+            } else {
+                None
+            }
+        });
+        let changed = self.saved != next;
+        self.saved = next;
+        self.rebuild();
+        if changed && self.is_captured() {
+            self.release()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Which remote peers have a logged-in session. A peer that drops out
+    /// releases a capture that was on it.
+    pub fn set_remotes(&mut self, remotes: Vec<(String, OsFamily, bool)>) -> Vec<Out> {
+        self.remotes = remotes
+            .into_iter()
+            .map(|(peer, os, ready)| (peer, Remote { os, ready }))
+            .collect();
+        let captured = self.captured_peer().map(str::to_owned);
+        if let Some(peer) = captured {
+            let still = self.remotes.get(&peer).is_some_and(|r| r.ready)
+                || (self.saved.is_none() && self.target.as_ref().is_some_and(|t| t.peer == peer));
+            if !still {
+                return self.release();
+            }
+        }
+        Vec::new()
+    }
+
+    /// Forget one peer without clearing the others.
+    pub fn drop_peer(&mut self, peer: &str) -> Vec<Out> {
+        self.remotes.remove(peer);
+        if self.target.as_ref().is_some_and(|t| t.peer == peer) {
+            self.target = None;
+            self.rebuild();
+        }
+        if self.captured_peer() == Some(peer) {
+            self.release()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Switch guards (R-INPUT-4). `require_modifier` means Ctrl must be held.
@@ -251,6 +319,10 @@ impl Beside {
     }
 
     fn rebuild(&mut self) {
+        if let Some(saved) = &self.saved {
+            self.canvas = saved.clone();
+            return;
+        }
         let mut canvas = canvas_from_os_panels(LOCAL, &self.panels);
         let rightmost = canvas
             .monitors
@@ -343,6 +415,9 @@ impl Beside {
 
     /// Take control to the peer without crossing an edge.
     fn jump_capture(&mut self) -> Option<Step> {
+        if self.saved.is_some() {
+            return self.jump_saved();
+        }
         let target = self.target.clone()?;
         let (x, y) = self.last_pos;
         let panel = self
@@ -413,13 +488,46 @@ impl Beside {
         false
     }
 
+    fn edge_ready(&self) -> bool {
+        if self.saved.is_some() {
+            self.remotes.values().any(|remote| remote.ready)
+        } else {
+            self.ready && self.target.is_some()
+        }
+    }
+
+    fn capture_target(&self, dest: &MonitorId) -> Option<Target> {
+        if self.saved.is_some() {
+            if dest.device.0 == LOCAL {
+                return None;
+            }
+            if !matches!(self.canvas.placement(&dest.device), Placement::Beside) {
+                return None;
+            }
+            let remote = self.remotes.get(&dest.device.0)?;
+            if !remote.ready {
+                return None;
+            }
+            let mon = self.canvas.monitor(dest)?;
+            let mm = mon.effective_mm();
+            return Some(Target {
+                peer: dest.device.0.clone(),
+                size_px: (mon.pixels.width.max(1) as i32, mon.pixels.height.max(1) as i32),
+                size_mm: Some((mm.width, mm.height)),
+                os: remote.os,
+            });
+        }
+        let target = self.target.clone()?;
+        if *dest != target_id(&target.peer) {
+            return None;
+        }
+        Some(target)
+    }
+
     fn edge_input(&mut self, x: i32, y: i32) -> Step {
-        if !self.ready {
+        if !self.edge_ready() {
             return Step::default();
         }
-        let Some(target) = self.target.clone() else {
-            return Step::default();
-        };
         let Some(panel) = self
             .panels
             .iter()
@@ -450,9 +558,9 @@ impl Beside {
             let Some(hit) = try_cross(&self.canvas, &mon.id, on_edge, heading, EDGE_EPS_MM) else {
                 continue;
             };
-            if hit.dest_monitor != target_id(&target.peer) {
+            let Some(target) = self.capture_target(&hit.dest_monitor) else {
                 continue;
-            }
+            };
             if self.edge_blocked(heading, on_edge, size) {
                 return Step::default();
             }
@@ -612,6 +720,9 @@ impl Beside {
         let Some(hit) = try_cross(&self.canvas, &c.monitor, on_edge, exit, EDGE_EPS_MM) else {
             return fallback;
         };
+        if hit.dest_monitor.device.0 != LOCAL {
+            return fallback;
+        }
         let Some(panel) = self
             .panels
             .iter()
@@ -669,6 +780,129 @@ fn key_out(os: OsFamily, vk: u32, scan: u32, extended: bool, down: bool) -> Out 
         extended: key.extended,
         down,
     }
+}
+
+fn jump_saved(beside: &mut Beside) -> Option<Step> {
+    let mon = beside
+        .canvas
+        .monitors
+        .iter()
+        .find(|m| {
+            m.id.device.0 != LOCAL
+                && matches!(beside.canvas.placement(&m.id.device), Placement::Beside)
+                && beside
+                    .remotes
+                    .get(&m.id.device.0)
+                    .is_some_and(|remote| remote.ready)
+        })?
+        .clone();
+    let remote = *beside.remotes.get(&mon.id.device.0)?;
+    let size = (
+        mon.pixels.width.max(1) as i32,
+        mon.pixels.height.max(1) as i32,
+    );
+    let entry = (size.0 / 2, size.1 / 2);
+    let exit = beside
+        .canvas
+        .links
+        .iter()
+        .find(|link| link.from == mon.id && link.to.device.0 == LOCAL)
+        .map(|link| link.from_edge)
+        .unwrap_or(Edge::Left);
+    let (x, y) = beside.last_pos;
+    let panel = beside
+        .panels
+        .iter()
+        .find(|p| x >= p.x && x < p.x + p.width as i32 && y >= p.y && y < p.y + p.height as i32)
+        .or_else(|| beside.panels.first())?;
+    let center = (
+        panel.x + panel.width as i32 / 2,
+        panel.y + panel.height as i32 / 2,
+    );
+    let capture = Capture::enter(size, entry, exit);
+    let (ex, ey) = capture.position();
+    beside.state = State::Captured(Captured {
+        peer: mon.id.device.0.clone(),
+        monitor: mon.id.clone(),
+        capture,
+        center,
+        keys: BTreeSet::new(),
+        buttons: BTreeSet::new(),
+        pre_held: beside.held_vks(),
+        os: remote.os,
+    });
+    Some(Step {
+        swallow: true,
+        out: vec![
+            Out::Warp {
+                x: center.0,
+                y: center.1,
+            },
+            Out::Enter {
+                peer: mon.id.device.0,
+                x: ex,
+                y: ey,
+            },
+        ],
+    })
+}
+
+impl Beside {
+    fn jump_saved(&mut self) -> Option<Step> {
+        jump_saved(self)
+    }
+}
+
+/// Flutter stores one direction of each edge. The way back is the same overlap
+/// measured on the destination monitor.
+fn with_reverse_links(mut canvas: Canvas) -> Canvas {
+    let forward = canvas.links.clone();
+    for link in forward {
+        let already = canvas.links.iter().any(|other| {
+            other.from == link.to && other.from_edge == link.to_edge && other.to == link.from
+        });
+        if already {
+            continue;
+        }
+        let Some(from) = canvas.monitor(&link.from).cloned() else {
+            continue;
+        };
+        let Some(to) = canvas.monitor(&link.to).cloned() else {
+            continue;
+        };
+        let (a0, a1) = reverse_along(&from, &to, &link);
+        canvas.links.push(EdgeLink {
+            from: link.to,
+            from_edge: link.to_edge,
+            from_along0: a0,
+            from_along1: a1,
+            to: link.from,
+            to_edge: link.from_edge,
+        });
+    }
+    canvas
+}
+
+fn reverse_along(from: &Monitor, to: &Monitor, link: &EdgeLink) -> (f64, f64) {
+    let (c0, c1) = if link.from_edge.is_vertical() {
+        (
+            from.origin_mm.1 + link.from_along0,
+            from.origin_mm.1 + link.from_along1,
+        )
+    } else {
+        (
+            from.origin_mm.0 + link.from_along0,
+            from.origin_mm.0 + link.from_along1,
+        )
+    };
+    let origin = if link.to_edge.is_vertical() {
+        to.origin_mm.1
+    } else {
+        to.origin_mm.0
+    };
+    let a = c0 - origin;
+    let b = c1 - origin;
+    (a.min(b), a.max(b))
 }
 
 fn target_id(peer: &str) -> MonitorId {
@@ -1396,5 +1630,99 @@ mod tests {
         assert_eq!(b.captured_peer(), Some(PEER));
         b.release();
         assert_eq!(b.captured_peer(), None);
+    }
+
+    fn saved_canvas(placement: Placement) -> Canvas {
+        let local = MonitorId {
+            device: DeviceId(LOCAL.to_owned()),
+            local_index: 0,
+        };
+        let remote = target_id(PEER);
+        let mut canvas = Canvas::new();
+        canvas.monitors.push(Monitor {
+            id: local.clone(),
+            origin_mm: (0.0, 0.0),
+            physical_mm: SizeMm {
+                width: 508.0,
+                height: 285.75,
+            },
+            pixels: SizePx {
+                width: 1920,
+                height: 1080,
+            },
+            scale: 1.0,
+            override_physical_mm: None,
+        });
+        canvas.monitors.push(Monitor {
+            id: remote.clone(),
+            origin_mm: (528.0, 0.0),
+            physical_mm: SizeMm {
+                width: 508.0,
+                height: 285.75,
+            },
+            pixels: SizePx {
+                width: 1920,
+                height: 1080,
+            },
+            scale: 1.0,
+            override_physical_mm: None,
+        });
+        canvas.links.push(EdgeLink {
+            from: local,
+            from_edge: Edge::Right,
+            from_along0: 0.0,
+            from_along1: 285.75,
+            to: remote,
+            to_edge: Edge::Left,
+        });
+        canvas.placements.insert(DeviceId(PEER.to_owned()), placement);
+        canvas
+    }
+
+    #[test]
+    fn saved_layout_crosses_the_linked_edge_and_comes_back() {
+        let mut b = Beside::new();
+        b.set_local_panels(vec![panel()]);
+        b.set_saved_layout(Some(saved_canvas(Placement::Beside)));
+        b.set_remotes(vec![(PEER.to_owned(), OsFamily::Windows, true)]);
+        b.set_ready(true);
+        let step = b.handle(Input::Move { x: 1919, y: 540 });
+        assert!(step.swallow, "linked edge should capture");
+        assert_eq!(b.captured_peer(), Some(PEER));
+        let back = b.handle(Input::Move { x: 960 - 40, y: 540 });
+        assert!(!b.is_captured(), "the reverse link should return home");
+        assert!(back.out.iter().any(|out| matches!(out, Out::Warp { .. })));
+    }
+
+    #[test]
+    fn saved_layout_does_not_capture_an_inside_peer() {
+        let mut b = Beside::new();
+        b.set_local_panels(vec![panel()]);
+        b.set_saved_layout(Some(saved_canvas(Placement::Inside {
+            host: DeviceId(LOCAL.to_owned()),
+            mode: q2_layout::InsideMode::Windowed,
+            window_mm: None,
+        })));
+        b.set_remotes(vec![(PEER.to_owned(), OsFamily::Windows, true)]);
+        b.set_ready(true);
+        assert_eq!(b.handle(Input::Move { x: 1919, y: 540 }), Step::default());
+        assert!(!b.is_captured());
+    }
+
+    #[test]
+    fn editing_the_saved_layout_releases_a_capture() {
+        let mut b = Beside::new();
+        b.set_local_panels(vec![panel()]);
+        b.set_saved_layout(Some(saved_canvas(Placement::Beside)));
+        b.set_remotes(vec![(PEER.to_owned(), OsFamily::Windows, true)]);
+        b.set_ready(true);
+        assert!(b.handle(Input::Move { x: 1919, y: 540 }).swallow);
+        let outs = b.set_saved_layout(Some(saved_canvas(Placement::Inside {
+            host: DeviceId(LOCAL.to_owned()),
+            mode: q2_layout::InsideMode::Windowed,
+            window_mm: None,
+        })));
+        assert!(!b.is_captured());
+        assert!(outs.iter().any(|out| matches!(out, Out::Leave { .. })));
     }
 }

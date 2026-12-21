@@ -27,7 +27,16 @@ pub fn load_layout() -> Option<Versioned<Canvas>> {
     if raw.trim().is_empty() {
         return None;
     }
-    serde_json::from_str(&raw).ok()
+    let doc: Versioned<Canvas> = serde_json::from_str(&raw).ok()?;
+    layout_acceptable(&doc).then_some(doc)
+}
+
+fn layout_acceptable(doc: &Versioned<Canvas>) -> bool {
+    doc.version >= 1
+        && doc.version <= 1_000_000_000
+        && !doc.writer.0.is_empty()
+        && doc.writer.0.len() <= 64
+        && q2_layout::canvas_acceptable(&doc.value)
 }
 
 /// Save the synced layout document locally.
@@ -38,7 +47,15 @@ pub fn save_layout(doc: &Versioned<Canvas>) {
 }
 
 /// Update local layout from incoming peer layout (last-writer-wins).
-pub fn update_incoming_layout(incoming: Versioned<Canvas>) -> (bool, Option<Versioned<Canvas>>) {
+pub fn update_incoming_layout(
+    peer: std::net::IpAddr,
+    mut incoming: Versioned<Canvas>,
+) -> (bool, Option<Versioned<Canvas>>) {
+    // The writer is the socket address, not a string the peer chose.
+    incoming.writer = q2_layout::DeviceId(peer.to_string());
+    if !layout_acceptable(&incoming) {
+        return (false, load_layout());
+    }
     let mut current = load_layout();
     if let Some(cur) = current.as_mut() {
         let accepted = cur.merge_incoming(incoming);
@@ -59,12 +76,12 @@ fn notify_layout_updated() {
     crate::flutter_ffi::main_on_layout_updated();
 }
 
-/// Broadcast the layout document to all online discovered peers.
+/// Broadcast the layout document to paired online peers.
 pub fn broadcast_layout(doc: &Versioned<Canvas>) {
     save_layout(doc);
     let peers = LanPeers::load().peers;
     for peer in peers {
-        if peer.online {
+        if peer.online && crate::q2_peers::is_paired_peer(&peer.id) {
             if let Ok(ip) = peer.id.parse::<IpAddr>() {
                 let addr = SocketAddr::new(ip, service::PORT);
                 let doc_clone = doc.clone();
@@ -82,7 +99,7 @@ pub fn broadcast_layout(doc: &Versioned<Canvas>) {
 pub fn sync_layout_with_peer(addr: SocketAddr, timeout: Duration) {
     if let Ok(remote_doc) = service::fetch_layout(addr, timeout) {
         if let Some(remote) = remote_doc {
-            update_incoming_layout(remote);
+            update_incoming_layout(addr.ip(), remote);
         }
     }
     if let Some(local) = load_layout() {
@@ -90,10 +107,11 @@ pub fn sync_layout_with_peer(addr: SocketAddr, timeout: Duration) {
     }
 }
 
-/// Tailscale addresses in 100.64.0.0/10 are answered.
+/// Paired Tailscale addresses only. The socket is on every interface so the
+/// tailnet address can connect; the source address is what authorizes it.
 pub fn paired_allow() -> Allow {
     Arc::new(|ip| match ip {
-        IpAddr::V4(v4) => q2_net::is_tailscale_ip(v4),
+        IpAddr::V4(v4) => crate::q2_peers::is_paired_peer(&v4.to_string()),
         IpAddr::V6(_) => false,
     })
 }

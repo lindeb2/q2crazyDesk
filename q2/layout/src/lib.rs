@@ -15,8 +15,8 @@ pub use canvas::{auto_link, try_cross, Crossing, EDGE_EPS_MM};
 pub use os_layout::{canvas_from_os_panels, crossing_correction, OsPanel};
 pub use profile::{select_profile, Profile, ProfileStore};
 pub use types::{
-    Canvas, DeviceId, Edge, EdgeLink, InsideMode, Monitor, MonitorId, Placement, RectMm, SizeMm,
-    SizePx,
+    canvas_acceptable, Canvas, DeviceId, Edge, EdgeLink, InsideMode, Monitor, MonitorId, Placement,
+    RectMm, SizeMm, SizePx,
 };
 
 pub const DEFAULT_GAP_MM: f64 = 8.0;

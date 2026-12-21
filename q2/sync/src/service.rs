@@ -80,7 +80,9 @@ pub type Provider = Arc<dyn Fn() -> Vec<OsPanel> + Send + Sync>;
 /// this device was driving it and has let go.
 pub type OnClaim = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
 pub type LayoutProvider = Arc<dyn Fn() -> Option<Versioned<Canvas>> + Send + Sync>;
-pub type OnLayout = Arc<dyn Fn(Versioned<Canvas>) -> (bool, Option<Versioned<Canvas>>) + Send + Sync>;
+/// `peer` is the TCP source address. The document is not trusted to name its writer.
+pub type OnLayout =
+    Arc<dyn Fn(IpAddr, Versioned<Canvas>) -> (bool, Option<Versioned<Canvas>>) + Send + Sync>;
 pub type OnWake = Arc<dyn Fn([u8; 6]) -> bool + Send + Sync>;
 
 pub struct Server {
@@ -114,7 +116,7 @@ pub fn serve(
         provider,
         on_claim,
         Arc::new(|| None),
-        Arc::new(|doc| (true, Some(doc))),
+        Arc::new(|_peer, doc| (true, Some(doc))),
         Arc::new(|mac| q2_wake::send_magic_packet(q2_wake::MacAddr(mac)).is_ok()),
     )
 }
@@ -206,7 +208,7 @@ fn answer(
             doc: layout_provider(),
         }),
         Request::PutLayout { doc } => {
-            let (accepted, current) = on_layout(doc);
+            let (accepted, current) = on_layout(peer, doc);
             serde_json::to_vec(&PutLayoutReply { accepted, current })
         }
         Request::Wake { mac } => {
@@ -383,6 +385,18 @@ mod tests {
     }
 
     #[test]
+    fn an_unpaired_peer_cannot_read_layout_or_wake() {
+        let server = start(false, vec![panel(0, 1920, 1080, 521.0, 293.0)]);
+        let addr = server.local_addr();
+        assert!(fetch_monitors(addr, Duration::from_secs(2)).is_err());
+        assert!(fetch_layout(addr, Duration::from_secs(2)).is_err());
+        assert!(send_wake_relay(addr, Duration::from_secs(2), [1, 2, 3, 4, 5, 6]).is_err());
+        let doc = Versioned::new(q2_layout::DeviceId("intruder".into()), Canvas::new());
+        assert!(push_layout(addr, Duration::from_secs(2), doc).is_err());
+        server.stop();
+    }
+
+    #[test]
     fn layout_sync_fetch_and_push() {
         use std::sync::Mutex;
         use q2_layout::DeviceId;
@@ -396,7 +410,7 @@ mod tests {
         let layout_provider: LayoutProvider = Arc::new(move || doc_fetch.lock().unwrap().clone());
 
         let doc_push = doc.clone();
-        let on_layout: OnLayout = Arc::new(move |incoming| {
+        let on_layout: OnLayout = Arc::new(move |_peer, incoming| {
             let mut slot = doc_push.lock().unwrap();
             if let Some(current) = slot.as_mut() {
                 let accepted = current.merge_incoming(incoming);

@@ -83,6 +83,101 @@ mod tests {
     }
 
     #[test]
+    fn flutter_layout_document_round_trips() {
+        let raw = r#"{
+            "writer": "local",
+            "version": 3,
+            "value": {
+                "monitors": [
+                    {
+                        "id": {"device": "local", "local_index": 0},
+                        "origin_mm": [0.0, 0.0],
+                        "physical_mm": {"width": 520.0, "height": 293.0},
+                        "pixels": {"width": 1920, "height": 1080},
+                        "scale": 1.0,
+                        "override_physical_mm": null
+                    },
+                    {
+                        "id": {"device": "100.64.0.2", "local_index": 0},
+                        "origin_mm": [540.0, 10.0],
+                        "physical_mm": {"width": 520.0, "height": 293.0},
+                        "pixels": {"width": 1920, "height": 1080},
+                        "scale": 1.0,
+                        "override_physical_mm": null
+                    }
+                ],
+                "placements": {
+                    "100.64.0.2": "Beside",
+                    "100.64.0.3": {
+                        "Inside": {
+                            "host": "local",
+                            "mode": "Windowed",
+                            "window_mm": null
+                        }
+                    },
+                    "100.64.0.4": {
+                        "Inside": {
+                            "host": "local",
+                            "mode": {"Fullscreen": {"host_monitor_index": 1}},
+                            "window_mm": null
+                        }
+                    },
+                    "100.64.0.5": {
+                        "Lent": {
+                            "borrower": "100.64.0.5",
+                            "monitor": {"device": "local", "local_index": 0}
+                        }
+                    }
+                },
+                "links": [
+                    {
+                        "from": {"device": "local", "local_index": 0},
+                        "from_edge": "Right",
+                        "from_along0": 0.0,
+                        "from_along1": 293.0,
+                        "to": {"device": "100.64.0.2", "local_index": 0},
+                        "to_edge": "Left"
+                    }
+                ],
+                "version": 3
+            },
+            "data": {}
+        }"#;
+        let doc: Versioned<Canvas> = serde_json::from_str(raw).unwrap();
+        assert_eq!(doc.version, 3);
+        assert_eq!(doc.writer.0, "local");
+        assert_eq!(doc.value.monitors.len(), 2);
+        assert_eq!(doc.value.monitors[1].origin_mm, (540.0, 10.0));
+        assert_eq!(doc.value.links.len(), 1);
+        assert_eq!(doc.value.links[0].from_edge, q2_layout::Edge::Right);
+        assert!(matches!(
+            doc.value.placement(&q2_layout::DeviceId("100.64.0.2".into())),
+            q2_layout::Placement::Beside
+        ));
+        assert!(matches!(
+            doc.value.placement(&q2_layout::DeviceId("100.64.0.3".into())),
+            q2_layout::Placement::Inside {
+                mode: q2_layout::InsideMode::Windowed,
+                ..
+            }
+        ));
+        assert!(matches!(
+            doc.value.placement(&q2_layout::DeviceId("100.64.0.4".into())),
+            q2_layout::Placement::Inside {
+                mode: q2_layout::InsideMode::Fullscreen {
+                    host_monitor_index: 1
+                },
+                ..
+            }
+        ));
+        assert!(matches!(
+            doc.value.placement(&q2_layout::DeviceId("100.64.0.5".into())),
+            q2_layout::Placement::Lent { .. }
+        ));
+        assert!(q2_layout::canvas_acceptable(&doc.value));
+    }
+
+    #[test]
     fn tie_breaks_on_writer_id() {
         let mut a = Versioned {
             version: 2,

@@ -430,6 +430,9 @@ mod control {
         if !wake_trigger.trim().is_empty() {
             Config::set_option("q2-wake-trigger".to_owned(), "".to_owned());
             if let Some(mac) = q2_wake::MacAddr::parse(wake_trigger.trim()) {
+                if !crate::q2_peers::paired_peer_has_mac(mac) {
+                    return block_fullscreen;
+                }
                 let _ = q2_wake::send_magic_packet(mac);
                 let peers = LanPeers::load().peers;
                 for p in peers {
@@ -489,67 +492,118 @@ mod control {
     }
 
     fn forget(peer: &str) {
-        if let Some(outs) = with_beside(|b| {
-            b.set_target(None);
-            b.set_ready(false)
-        }) {
+        if let Some(outs) = with_beside(|b| b.drop_peer(peer)) {
             execute(outs);
         }
         q2_session::disconnect(peer);
     }
 
-    pub(super) fn drive(link: &mut Option<Link>) {
-        let wanted = pick_peer();
-        if link.as_ref().map(|l| &l.peer) != wanted.as_ref() {
-            if let Some(old) = link.take() {
+    fn saved_canvas() -> Option<q2_layout::Canvas> {
+        let doc = crate::q2_service::load_layout()?;
+        let canvas = doc.value;
+        let has_local = canvas.monitors.iter().any(|m| m.id.device.0 == "local");
+        let has_remote = canvas.monitors.iter().any(|m| m.id.device.0 != "local");
+        if has_local && has_remote {
+            Some(canvas)
+        } else {
+            None
+        }
+    }
+
+    /// Paired, online devices drawn on the saved canvas. Without a canvas, the
+    /// first paired online peer keeps the interim right-edge layout.
+    fn wanted_peers(saved: Option<&q2_layout::Canvas>) -> Vec<String> {
+        let Some(canvas) = saved else {
+            return pick_peer().into_iter().collect();
+        };
+        let peers = LanPeers::load().peers;
+        let mut ids = Vec::new();
+        for monitor in &canvas.monitors {
+            let id = monitor.id.device.0.as_str();
+            if id == "local" || id.is_empty() || ids.iter().any(|have: &String| have == id) {
+                continue;
+            }
+            if !crate::q2_peers::is_paired_peer(id) {
+                continue;
+            }
+            if peers.iter().any(|peer| peer.id == id && peer.online) {
+                ids.push(id.to_owned());
+            }
+        }
+        ids
+    }
+
+    pub(super) fn drive(links: &mut std::collections::HashMap<String, Link>) {
+        let saved = saved_canvas();
+        let wanted = wanted_peers(saved.as_ref());
+        let stale: Vec<String> = links
+            .keys()
+            .filter(|id| !wanted.iter().any(|peer| peer == *id))
+            .cloned()
+            .collect();
+        for id in stale {
+            if let Some(old) = links.remove(&id) {
                 forget(&old.peer);
             }
-            if let Some(peer) = wanted {
-                match q2_session::connect(&peer) {
-                    Ok(_) => *link = Some(Link::new(peer)),
-                    Err(err) => log::warn!("q2 beside: could not open a session to {peer}: {err}"),
+        }
+        for peer in &wanted {
+            if links.contains_key(peer) {
+                continue;
+            }
+            match q2_session::connect(peer) {
+                Ok(_) => {
+                    links.insert(peer.clone(), Link::new(peer.clone()));
                 }
+                Err(err) => log::warn!("q2 beside: could not open a session to {peer}: {err}"),
             }
         }
-        let Some(l) = link.as_mut() else {
-            return;
-        };
-        let ready = q2_session::is_ready(&l.peer);
-        if ready {
-            if let Some(size) = display_size(&l.peer) {
-                l.size = size;
+
+        let mut drop_ids = Vec::new();
+        let mut any_inside = false;
+        for (id, l) in links.iter_mut() {
+            let ready = q2_session::is_ready(&l.peer);
+            if ready {
+                if let Some(size) = display_size(&l.peer) {
+                    l.size = size;
+                }
+                poll_monitors(l);
             }
-            poll_monitors(l);
+            if ready != l.ready {
+                l.ready = ready;
+                l.since = Instant::now();
+            }
+            if !ready && l.since.elapsed() > STALE {
+                drop_ids.push(id.clone());
+                continue;
+            }
+            let placement = Config::get_option(&format!("q2-placement-{}", l.peer));
+            let canvas_inside = saved.as_ref().is_some_and(|canvas| {
+                matches!(
+                    canvas.placement(&q2_layout::DeviceId(l.peer.clone())),
+                    q2_layout::Placement::Inside { .. }
+                )
+            });
+            let is_inside = canvas_inside || placement.starts_with("inside");
+            if is_inside {
+                any_inside = true;
+            }
+            q2_session::set_video_enabled(&l.peer, is_inside);
         }
-        if ready != l.ready {
-            l.ready = ready;
-            l.since = Instant::now();
-        }
-        if !ready && l.since.elapsed() > STALE {
-            if let Some(old) = link.take() {
+        for id in drop_ids {
+            if let Some(old) = links.remove(&id) {
                 log::info!("q2 beside: session to {} stayed down, reconnecting", old.peer);
                 forget(&old.peer);
             }
-            return;
         }
 
-        let placement = Config::get_option(&format!("q2-placement-{}", l.peer));
-        let is_inside = placement.starts_with("inside");
-        let i444 = Config::get_option("q2-inside-444") != "N";
-        if is_inside {
-            if i444 {
-                Config::set_option(base::config::keys::OPTION_I444.to_owned(), "Y".to_owned());
-                Config::set_option(
-                    base::config::keys::OPTION_CODEC_PREFERENCE.to_owned(),
-                    "vp9".to_owned(),
-                );
-            }
-            q2_session::set_video_enabled(&l.peer, true);
-        } else {
-            q2_session::set_video_enabled(&l.peer, false);
+        if any_inside && Config::get_option("q2-inside-444") != "N" {
+            Config::set_option(base::config::keys::OPTION_I444.to_owned(), "Y".to_owned());
+            Config::set_option(
+                base::config::keys::OPTION_CODEC_PREFERENCE.to_owned(),
+                "vp9".to_owned(),
+            );
         }
-
-        let forward_audio = if is_inside {
+        let forward_audio = if any_inside {
             Config::get_option("q2-forward-audio") != "N"
         } else {
             Config::get_option("q2-forward-audio") == "Y"
@@ -563,15 +617,35 @@ mod control {
             },
         );
 
-        let target = Target {
-            peer: l.peer.clone(),
-            size_px: l.size,
-            size_mm: l.size_mm,
-            os: peer_os(&l.peer),
-        };
+        let use_saved = saved.is_some();
+        let mut remotes = Vec::new();
+        let mut legacy = None;
+        for l in links.values() {
+            let os = peer_os(&l.peer);
+            remotes.push((l.peer.clone(), os, l.ready));
+            if !use_saved && legacy.is_none() && l.ready {
+                legacy = Some(Target {
+                    peer: l.peer.clone(),
+                    size_px: l.size,
+                    size_mm: l.size_mm,
+                    os,
+                });
+            }
+        }
+        let any_ready = remotes.iter().any(|(_, _, ready)| *ready);
         if let Some(outs) = with_beside(|b| {
-            b.set_target(Some(target));
-            b.set_ready(ready)
+            let mut outs = Vec::new();
+            if use_saved {
+                b.set_target(None);
+                outs.extend(b.set_saved_layout(saved));
+                outs.extend(b.set_remotes(remotes));
+            } else {
+                outs.extend(b.set_saved_layout(None));
+                outs.extend(b.set_remotes(Vec::new()));
+                b.set_target(legacy);
+            }
+            outs.extend(b.set_ready(any_ready));
+            outs
         }) {
             execute(outs);
         }
@@ -588,7 +662,7 @@ mod windows {
 
     use hbb_common::log;
 
-    use super::control::{apply_settings, drive, Link, TICK};
+    use super::control::{apply_settings, drive, TICK};
     use super::imp::{execute, handle_claim, notify_claim, with_beside};
 
     pub fn start() {
@@ -633,7 +707,7 @@ mod windows {
 
     fn control_loop() {
         let mut panels = Vec::new();
-        let mut link: Option<Link> = None;
+        let mut link = std::collections::HashMap::new();
         loop {
             thread::sleep(TICK);
             let now = crate::q2_local::read_panels();
@@ -661,7 +735,7 @@ mod macos {
 
     use hbb_common::log;
 
-    use super::control::{apply_settings, drive, Link, TICK};
+    use super::control::{apply_settings, drive, TICK};
     use super::imp::{execute, handle_claim, notify_claim, with_beside};
 
     pub fn start() {
@@ -702,7 +776,7 @@ mod macos {
 
     fn control_loop() {
         let mut panels = Vec::new();
-        let mut link: Option<Link> = None;
+        let mut link = std::collections::HashMap::new();
         loop {
             thread::sleep(TICK);
             let now = crate::q2_service::panels();

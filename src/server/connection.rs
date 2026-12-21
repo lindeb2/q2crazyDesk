@@ -2991,7 +2991,8 @@ impl Connection {
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
 
-            // A paired Tailscale peer was approved on this machine. No one-time password (R-DEV-3).
+            // Passwordless only when the TCP peer address is an explicit paired
+            // Tailscale IP. `self.ip` is the socket, not the id inside the login.
             if crate::q2_peers::is_paired_peer(&self.ip) {
                 if !self.send_logon_response_and_keep_alive().await {
                     return false;
