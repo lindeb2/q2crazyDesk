@@ -219,7 +219,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
               .add(_TabInfo(tab, 'About', Icons.info_outline, Icons.info));
           break;
         case SettingsTabKey.q2beside:
-          settingTabs.add(_TabInfo(tab, 'Beside',
+          settingTabs.add(_TabInfo(tab, 'Placements',
               Icons.swap_horiz_outlined, Icons.swap_horiz));
           break;
         case SettingsTabKey.q2diagnostics:
@@ -2552,7 +2552,7 @@ class _AboutState extends State<_About> {
       final scrollController = ScrollController();
       return SingleChildScrollView(
         controller: scrollController,
-        child: _Card(title: translate('About RustDesk'), children: [
+        child: _Card(title: 'About q2crazyDesk', children: [
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

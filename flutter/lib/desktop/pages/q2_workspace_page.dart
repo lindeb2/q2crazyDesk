@@ -9,6 +9,7 @@ import 'package:flutter_hbb/desktop/pages/q2_canvas_editor.dart';
 import 'package:flutter_hbb/desktop/q2/q2_device_card.dart';
 import 'package:flutter_hbb/desktop/q2/q2_models.dart';
 import 'package:flutter_hbb/desktop/q2/q2_theme.dart';
+import 'package:flutter_hbb/desktop/q2/q2_workspace_chrome.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
@@ -26,6 +27,7 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
   Timer? _refresh;
   String _netError = '';
   Set<String> _paired = {};
+  final Set<String> _waking = {};
 
   @override
   void initState() {
@@ -86,7 +88,7 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
     _reloadMeta();
     BotToast.showText(
         text: paired
-            ? 'Paired $id on this computer. Pair this computer on the other side too.'
+            ? pairingHint(name: id, paired: true)
             : 'Unpaired $id');
   }
 
@@ -98,20 +100,52 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
     connect(context, peer.id, isFileTransfer: files);
   }
 
-  void _beside(Peer peer) {
+  String _name(Peer peer) => displayNameFor(
+      id: peer.id, hostname: peer.hostname, alias: peer.alias);
+
+  bool _readyForPlacement(Peer peer, String action) {
     if (!_paired.contains(peer.id)) {
-      BotToast.showText(text: 'Pair this computer before using Beside');
-      return;
+      BotToast.showText(text: 'Pair ${_name(peer)} before using $action');
+      return false;
     }
     if (!peer.online) {
-      BotToast.showText(text: 'That computer is asleep. Wake it first.');
-      return;
+      BotToast.showText(text: '${_name(peer)} is asleep. Wake it first.');
+      return false;
     }
+    return true;
+  }
+
+  void _beside(Peer peer) {
+    if (!_readyForPlacement(peer, 'Beside')) return;
     _canvasKey.currentState
         ?.setPlacement(peer.id, const Q2Placement(kind: Q2PlacementKind.beside));
     BotToast.showText(
         text:
-            'Beside is on for ${displayNameFor(id: peer.id, hostname: peer.hostname, alias: peer.alias)}. Move the pointer across a linked edge.');
+            'Beside is on for ${_name(peer)}. Move the pointer across a linked edge.');
+  }
+
+  void _inside(Peer peer) {
+    if (!_readyForPlacement(peer, 'Inside')) return;
+    _canvasKey.currentState?.setPlacement(
+        peer.id, const Q2Placement(kind: Q2PlacementKind.insideWindow));
+    connect(context, peer.id);
+    BotToast.showText(
+        text: 'Inside is on for ${_name(peer)}. The remote screen opens in a window.');
+  }
+
+  void _lent(Peer peer) {
+    if (!_readyForPlacement(peer, 'Lent')) return;
+    _canvasKey.currentState?.setPlacement(
+      peer.id,
+      Q2Placement(
+        kind: Q2PlacementKind.lent,
+        host: 'local',
+        monitorDevice: peer.id,
+      ),
+    );
+    BotToast.showText(
+        text:
+            'Lent is on for ${_name(peer)}. That monitor becomes an extra display for this computer.');
   }
 
   void _wake(Peer peer) {
@@ -123,19 +157,22 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
     if (mac == null) {
       BotToast.showText(
           text:
-              'No MAC address stored for ${displayNameFor(id: peer.id, hostname: peer.hostname, alias: peer.alias)}. Add it under Settings → Beside.');
+              'No MAC address stored for ${_name(peer)}. Add it under Settings → Beside.');
       DesktopTabPage.onAddSetting(initialPage: SettingsTabKey.q2beside);
       return;
     }
+    setState(() => _waking.add(peer.id));
     final res = _opt('q2-wake-peer:$mac');
     bind.mainSetOption(key: 'q2-wake-trigger', value: mac);
     if (res == 'OK') {
-      BotToast.showText(
-          text:
-              'Wake packet sent to ${displayNameFor(id: peer.id, hostname: peer.hostname, alias: peer.alias)}');
+      BotToast.showText(text: 'Wake packet sent to ${_name(peer)}. Waiting for it to come online.');
     } else {
       BotToast.showText(text: 'Could not send the wake packet');
     }
+    Future.delayed(const Duration(seconds: 12), () {
+      if (!mounted) return;
+      setState(() => _waking.remove(peer.id));
+    });
   }
 
   @override
@@ -145,23 +182,33 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _buildHeader(context),
-          if (_netError.isNotEmpty) _buildNetError(context),
+          Q2WorkspaceHeader(
+            tailscaleOk: _netError.isEmpty,
+            onlineCount: gFFI.lanPeersModel.peers.where((p) => p.online).length + 1,
+            onDiagnostics: () => DesktopTabPage.onAddSetting(
+                initialPage: SettingsTabKey.q2diagnostics),
+            onSettings: () => DesktopTabPage.onAddSetting(),
+          ),
+          Q2NetBanner(message: _netError),
           Expanded(
             child: LayoutBuilder(builder: (context, constraints) {
               final stacked = constraints.maxWidth < 980;
               if (stacked) {
+                final railHeight =
+                    (constraints.maxHeight * 0.42).clamp(180.0, 280.0);
                 return Column(
                   children: [
-                    SizedBox(height: 280, child: _buildDeviceRail(context)),
+                    SizedBox(
+                        height: railHeight, child: _buildDeviceRail(context)),
                     Expanded(child: Q2CanvasEditor(key: _canvasKey)),
                   ],
                 );
               }
+              final railWidth = constraints.maxWidth < 1200 ? 300.0 : 340.0;
               return Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  SizedBox(width: 340, child: _buildDeviceRail(context)),
+                  SizedBox(width: railWidth, child: _buildDeviceRail(context)),
                   VerticalDivider(width: 1, color: Q2Theme.border(context)),
                   Expanded(child: Q2CanvasEditor(key: _canvasKey)),
                 ],
@@ -169,83 +216,6 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
             }),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildHeader(BuildContext context) {
-    final lanPeers = gFFI.lanPeersModel.peers;
-    final onlineCount = lanPeers.where((p) => p.online).length + 1;
-    final tailscaleOk = _netError.isEmpty;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(20, 14, 12, 14),
-      decoration: BoxDecoration(
-        color: Q2Theme.card(context),
-        border: Border(bottom: BorderSide(color: Q2Theme.border(context))),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: Q2Theme.accent.withOpacity(0.16),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: const Icon(Icons.hub_outlined, size: 18, color: Q2Theme.accent),
-          ),
-          const SizedBox(width: 12),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'q2crazyDesk',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: Q2Theme.text(context),
-                  letterSpacing: -0.3,
-                ),
-              ),
-              Text(
-                'One desk across your computers',
-                style: TextStyle(fontSize: 12, color: Q2Theme.secondary(context)),
-              ),
-            ],
-          ),
-          const SizedBox(width: 16),
-          Q2StatusPill(
-            label: tailscaleOk
-                ? 'Tailscale · $onlineCount online'
-                : 'Tailscale needs attention',
-            color: tailscaleOk ? Q2Theme.online : Q2Theme.danger,
-          ),
-          const Spacer(),
-          Q2ActionButton(
-            label: 'Diagnostics',
-            icon: Icons.monitor_heart_outlined,
-            onPressed: () => DesktopTabPage.onAddSetting(
-                initialPage: SettingsTabKey.q2diagnostics),
-          ),
-          const SizedBox(width: 8),
-          Q2ActionButton(
-            label: 'Settings',
-            icon: Icons.settings_outlined,
-            onPressed: () => DesktopTabPage.onAddSetting(),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildNetError(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-      color: Q2Theme.danger.withOpacity(0.12),
-      child: Text(
-        _netError,
-        style: const TextStyle(color: Q2Theme.danger, fontSize: 12),
       ),
     );
   }
@@ -286,15 +256,7 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
           ),
           const SizedBox(height: 10),
           if (lanPeers.isEmpty)
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: Q2Theme.panel(context),
-              child: Text(
-                'No other Tailscale computers are visible yet. Start q2crazyDesk on the other machines and keep Tailscale signed in.',
-                style: TextStyle(
-                    fontSize: 12, height: 1.4, color: Q2Theme.secondary(context)),
-              ),
-            ),
+            Q2EmptyPeers(tailscaleDown: isTailscaleDown(_netError)),
           ...lanPeers.map((peer) {
             final placement = canvas?.placementOf(peer.id) ??
                 layout.placements[peer.id] ??
@@ -312,8 +274,11 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
                   isLocal: false,
                   online: peer.online,
                   paired: _paired.contains(peer.id),
-                  besideActive: besideActive && peer.online,
+                  besideActive: besideActive &&
+                      peer.online &&
+                      placement.kind == Q2PlacementKind.beside,
                   placementLabel: placement.label,
+                  waking: _waking.contains(peer.id) && !peer.online,
                   mac: macForPeer(
                     peerId: peer.id,
                     deviceMacs: _opt('q2-device-macs'),
@@ -322,6 +287,8 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
                 ),
                 onConnect: () => _connect(peer),
                 onBeside: () => _beside(peer),
+                onInside: () => _inside(peer),
+                onLent: () => _lent(peer),
                 onFiles: () => _connect(peer, files: true),
                 onWake: () => _wake(peer),
                 onPair: () => _setPaired(peer.id, !_paired.contains(peer.id)),

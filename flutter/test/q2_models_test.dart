@@ -115,4 +115,33 @@ void main() {
     expect(json.contains('"Windowed"'), isTrue);
     expect(json.contains('"from_edge":"Right"'), isTrue);
   });
+
+  test('Lent placement round-trips Rust serde borrower and monitor', () {
+    const lent = Q2Placement(
+      kind: Q2PlacementKind.lent,
+      host: 'local',
+      hostMonitorIndex: 1,
+      monitorDevice: '100.82.184.123',
+    );
+    final encoded = lent.toCanvasJson() as Map;
+    expect(encoded['Lent']['borrower'], 'local');
+    expect(encoded['Lent']['monitor']['device'], '100.82.184.123');
+    expect(encoded['Lent']['monitor']['local_index'], 1);
+
+    final parsed = Q2Placement.parse(encoded);
+    expect(parsed.kind, Q2PlacementKind.lent);
+    expect(parsed.host, 'local');
+    expect(parsed.monitorDevice, '100.82.184.123');
+    expect(parsed.hostMonitorIndex, 1);
+  });
+
+  test('pairing and Tailscale helpers explain the next step', () {
+    expect(pairingHint(name: 'Mac', paired: false), contains('pair this computer'));
+    expect(pairingHint(name: 'Mac', paired: true), contains('Confirm Pair on Mac'));
+    expect(
+      tailscaleBannerText(
+          'Tailscale is not running. Install it from https://tailscale.com/download and sign in to your personal tailnet.'),
+      contains('tailscale.com/download'),
+    );
+  });
 }

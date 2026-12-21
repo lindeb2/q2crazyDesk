@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/desktop/q2/q2_models.dart';
 import 'package:flutter_hbb/desktop/q2/q2_theme.dart';
 
 class Q2DeviceCardData {
@@ -11,6 +12,7 @@ class Q2DeviceCardData {
   final bool besideActive;
   final String placementLabel;
   final String? mac;
+  final bool waking;
 
   const Q2DeviceCardData({
     required this.id,
@@ -22,6 +24,7 @@ class Q2DeviceCardData {
     required this.besideActive,
     required this.placementLabel,
     this.mac,
+    this.waking = false,
   });
 }
 
@@ -29,6 +32,8 @@ class Q2DeviceCard extends StatelessWidget {
   final Q2DeviceCardData data;
   final VoidCallback? onConnect;
   final VoidCallback? onBeside;
+  final VoidCallback? onInside;
+  final VoidCallback? onLent;
   final VoidCallback? onFiles;
   final VoidCallback? onWake;
   final VoidCallback? onPair;
@@ -39,6 +44,8 @@ class Q2DeviceCard extends StatelessWidget {
     required this.data,
     this.onConnect,
     this.onBeside,
+    this.onInside,
+    this.onLent,
     this.onFiles,
     this.onWake,
     this.onPair,
@@ -53,18 +60,28 @@ class Q2DeviceCard extends StatelessWidget {
     return Icons.desktop_windows;
   }
 
+  Color get _placementColor {
+    if (data.placementLabel.startsWith('Inside')) return Q2Theme.inside;
+    if (data.placementLabel == 'Lent') return Q2Theme.lent;
+    return Q2Theme.available;
+  }
+
   @override
   Widget build(BuildContext context) {
     final statusColor = data.isLocal || (data.online && data.besideActive)
         ? Q2Theme.online
-        : data.online
-            ? Q2Theme.available
-            : Q2Theme.asleep;
+        : data.waking
+            ? Q2Theme.unpaired
+            : data.online
+                ? Q2Theme.available
+                : Q2Theme.asleep;
     final statusLabel = data.isLocal
         ? 'This computer'
-        : data.online
-            ? (data.besideActive ? 'Beside active' : 'Online')
-            : 'Asleep';
+        : data.waking
+            ? 'Waking'
+            : data.online
+                ? (data.besideActive ? 'Beside active' : 'Online')
+                : 'Asleep';
 
     return Container(
       width: double.infinity,
@@ -128,15 +145,20 @@ class Q2DeviceCard extends StatelessWidget {
               if (!data.isLocal)
                 Q2StatusPill(
                   label: data.placementLabel,
-                  color: data.placementLabel.startsWith('Inside')
-                      ? Q2Theme.inside
-                      : data.placementLabel == 'Lent'
-                          ? Q2Theme.lent
-                          : Q2Theme.available,
+                  color: _placementColor,
                 ),
             ],
           ),
           if (!data.isLocal) ...[
+            const SizedBox(height: 8),
+            Text(
+              pairingHint(name: data.name, paired: data.paired),
+              style: TextStyle(
+                fontSize: 11,
+                height: 1.35,
+                color: Q2Theme.secondary(context),
+              ),
+            ),
             const SizedBox(height: 12),
             Wrap(
               spacing: 6,
@@ -151,9 +173,24 @@ class Q2DeviceCard extends StatelessWidget {
                   ),
                 if (data.online && data.paired)
                   Q2ActionButton(
-                    label: data.besideActive ? 'Beside on' : 'Beside',
+                    label: data.placementLabel == 'Beside' ? 'Beside on' : 'Beside',
                     icon: Icons.swap_horiz,
+                    color: Q2Theme.online,
                     onPressed: onBeside,
+                  ),
+                if (data.online && data.paired)
+                  Q2ActionButton(
+                    label: 'Inside',
+                    icon: Icons.web_asset,
+                    color: Q2Theme.inside,
+                    onPressed: onInside,
+                  ),
+                if (data.online && data.paired)
+                  Q2ActionButton(
+                    label: 'Lent',
+                    icon: Icons.desktop_access_disabled_outlined,
+                    color: Q2Theme.lent,
+                    onPressed: onLent,
                   ),
                 if (data.online && data.paired)
                   Q2ActionButton(
@@ -163,9 +200,9 @@ class Q2DeviceCard extends StatelessWidget {
                   ),
                 if (!data.online)
                   Q2ActionButton(
-                    label: 'Wake',
+                    label: data.waking ? 'Waking…' : 'Wake',
                     icon: Icons.alarm,
-                    onPressed: onWake,
+                    onPressed: data.waking ? null : onWake,
                   ),
                 Q2ActionButton(
                   label: data.paired ? 'Unpair' : 'Pair',

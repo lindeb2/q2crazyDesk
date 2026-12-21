@@ -66,7 +66,7 @@ class _Q2BesideSettingsState extends State<Q2BesideSettings> {
                 label: 'Default placement',
                 optionKey: 'q2-placement-default',
                 hint: 'beside',
-                helper: 'beside, inside-windowed, or inside-fullscreen',
+                helper: 'beside, inside-windowed, inside-fullscreen, or lent',
               ),
               _boolOption(context, 'Auto-connect after start', 'q2-auto-connect',
                   defaultValue: true),

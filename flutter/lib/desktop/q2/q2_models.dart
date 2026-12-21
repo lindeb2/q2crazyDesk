@@ -50,11 +50,13 @@ class Q2Placement {
   final Q2PlacementKind kind;
   final String host;
   final int hostMonitorIndex;
+  final String monitorDevice;
 
   const Q2Placement({
     required this.kind,
     this.host = 'local',
     this.hostMonitorIndex = 0,
+    this.monitorDevice = '',
   });
 
   String get label {
@@ -111,7 +113,10 @@ class Q2Placement {
         return {
           'Lent': {
             'borrower': host,
-            'monitor': {'device': host, 'local_index': hostMonitorIndex},
+            'monitor': {
+              'device': monitorDevice.isEmpty ? host : monitorDevice,
+              'local_index': hostMonitorIndex,
+            },
           }
         };
       case Q2PlacementKind.beside:
@@ -166,9 +171,23 @@ class Q2Placement {
       }
       if (raw.containsKey('Lent')) {
         final lent = raw['Lent'];
-        final borrower =
-            lent is Map ? (lent['borrower']?.toString() ?? 'local') : 'local';
-        return Q2Placement(kind: Q2PlacementKind.lent, host: borrower);
+        var borrower = 'local';
+        var monitorIndex = 0;
+        var monitorDevice = '';
+        if (lent is Map) {
+          borrower = lent['borrower']?.toString() ?? 'local';
+          final monitor = lent['monitor'];
+          if (monitor is Map) {
+            monitorIndex = (monitor['local_index'] as num?)?.toInt() ?? 0;
+            monitorDevice = monitor['device']?.toString() ?? '';
+          }
+        }
+        return Q2Placement(
+          kind: Q2PlacementKind.lent,
+          host: borrower,
+          hostMonitorIndex: monitorIndex,
+          monitorDevice: monitorDevice,
+        );
       }
       if (raw.keys.isNotEmpty) {
         return parse(raw.keys.first.toString());
@@ -415,3 +434,20 @@ String displayNameFor({
   if (alias.trim().isNotEmpty) return alias.trim();
   return id;
 }
+
+String pairingHint({required String name, required bool paired}) {
+  if (paired) {
+    return 'Paired on this computer. Confirm Pair on $name as well.';
+  }
+  return 'Pair $name here, then open q2crazyDesk on $name and pair this computer.';
+}
+
+String tailscaleBannerText(String netError) {
+  if (netError.trim().isEmpty) return '';
+  if (netError.toLowerCase().contains('not running')) {
+    return 'Tailscale is not running. Install it from tailscale.com/download, sign in, and keep it connected.';
+  }
+  return netError;
+}
+
+bool isTailscaleDown(String netError) => netError.trim().isNotEmpty;

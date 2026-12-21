@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/desktop/q2/q2_models.dart';
 import 'package:flutter_hbb/desktop/q2/q2_theme.dart';
+import 'package:flutter_hbb/desktop/q2/q2_workspace_chrome.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
@@ -242,6 +243,10 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
 
   void _checkBesideOrInside(Q2Monitor moving) {
     if (moving.device == 'local') return;
+    if (placementOf(moving.device).kind == Q2PlacementKind.lent) {
+      _snapMonitor(moving);
+      return;
+    }
 
     Q2Monitor? host;
     var maxOverlap = 0.0;
@@ -343,12 +348,14 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
         color: Q2Theme.card(context),
         border: Border(bottom: BorderSide(color: Q2Theme.border(context))),
       ),
-      child: Row(
+      child: Wrap(
+        spacing: 4,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          Icon(Icons.space_dashboard_outlined,
-              size: 18, color: Q2Theme.accent),
-          const SizedBox(width: 8),
-          Expanded(
+          Icon(Icons.space_dashboard_outlined, size: 18, color: Q2Theme.accent),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 280),
             child: Text(
               _activeProfile,
               maxLines: 1,
@@ -380,14 +387,14 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
               _pan = Offset.zero;
             }),
           ),
-          const SizedBox(width: 4),
           Q2ActionButton(
             label: 'Save layout',
             icon: Icons.sync,
             filled: true,
             onPressed: () async {
               await _saveAndSync();
-              BotToast.showText(text: 'Layout saved and sent to paired computers');
+              BotToast.showText(
+                  text: 'Layout saved and sent to paired computers');
             },
           ),
         ],
@@ -420,9 +427,12 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
               ..._monitors.map((m) => _buildDraggableMonitor(context, m)),
               Positioned(
                 left: 16,
+                right: 16,
                 bottom: 14,
                 child: Text(
-                  'Drag monitors to match the desk. Drop one onto a screen for Inside. Linked edges are the exits.',
+                  'Drag to match the desk. Drop onto a screen for Inside. Use Lent to borrow that monitor. Linked edges are the exits.',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11,
                     color: Q2Theme.secondary(context),
@@ -440,7 +450,8 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
     final left = 48.0 + m.xMm * _scale + _pan.dx;
     final top = 36.0 + m.yMm * _scale + _pan.dy;
     final width = max(92.0, m.widthMm * _scale);
-    final height = max(64.0, m.heightMm * _scale);
+    final height =
+        max(m.device == 'local' ? 64.0 : 96.0, m.heightMm * _scale);
 
     final isLocal = m.device == 'local';
     final placement = placementOf(m.device);
@@ -555,12 +566,37 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
                     fontSize: 10, color: Q2Theme.secondary(context)),
                 overflow: TextOverflow.ellipsis,
               ),
-              if (!isLocal &&
-                  isActive &&
-                  (placement.kind == Q2PlacementKind.insideWindow ||
-                      placement.kind == Q2PlacementKind.insideFullscreen)) ...[
+              if (!isLocal && isActive) ...[
                 const SizedBox(height: 4),
-                _buildInsideModeSelector(m.device, placement),
+                Q2PlacementSwitcher(
+                  kind: placement.kind,
+                  onChanged: (kind) {
+                    if (kind == Q2PlacementKind.lent) {
+                      setPlacement(
+                        m.device,
+                        Q2Placement(
+                          kind: Q2PlacementKind.lent,
+                          host: 'local',
+                          monitorDevice: m.device,
+                          hostMonitorIndex: m.index,
+                        ),
+                      );
+                    } else if (kind == Q2PlacementKind.insideWindow) {
+                      setPlacement(
+                          m.device,
+                          const Q2Placement(
+                              kind: Q2PlacementKind.insideWindow));
+                    } else {
+                      setPlacement(m.device,
+                          const Q2Placement(kind: Q2PlacementKind.beside));
+                    }
+                  },
+                ),
+                if (placement.kind == Q2PlacementKind.insideWindow ||
+                    placement.kind == Q2PlacementKind.insideFullscreen) ...[
+                  const SizedBox(height: 4),
+                  _buildInsideModeSelector(m.device, placement),
+                ],
               ],
             ],
           ),
