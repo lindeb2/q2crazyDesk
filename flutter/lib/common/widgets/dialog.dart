@@ -1086,7 +1086,8 @@ _connectDialog(
       }
       return Column(
         children: [
-          descWidget(translate('verify_rustdesk_password_tip')),
+          descWidget(
+              'Enter this computer\'s password. A paired Tailscale computer connects without a password after both sides approve Pair.'),
           PasswordWidget(
             controller: passwordController,
             autoFocus: osUsernameController == null,
