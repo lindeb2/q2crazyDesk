@@ -27,7 +27,16 @@ pub fn load_layout() -> Option<Versioned<Canvas>> {
     if raw.trim().is_empty() {
         return None;
     }
-    serde_json::from_str(&raw).ok()
+    let doc: Versioned<Canvas> = serde_json::from_str(&raw).ok()?;
+    layout_acceptable(&doc).then_some(doc)
+}
+
+fn layout_acceptable(doc: &Versioned<Canvas>) -> bool {
+    doc.version >= 1
+        && doc.version <= 1_000_000_000
+        && !doc.writer.0.is_empty()
+        && doc.writer.0.len() <= 64
+        && q2_layout::canvas_acceptable(&doc.value)
 }
 
 /// Save the synced layout document locally.
@@ -38,7 +47,15 @@ pub fn save_layout(doc: &Versioned<Canvas>) {
 }
 
 /// Update local layout from incoming peer layout (last-writer-wins).
-pub fn update_incoming_layout(incoming: Versioned<Canvas>) -> (bool, Option<Versioned<Canvas>>) {
+pub fn update_incoming_layout(
+    peer: std::net::IpAddr,
+    mut incoming: Versioned<Canvas>,
+) -> (bool, Option<Versioned<Canvas>>) {
+    // The writer is the socket address, not a string the peer chose.
+    incoming.writer = q2_layout::DeviceId(peer.to_string());
+    if !layout_acceptable(&incoming) {
+        return (false, load_layout());
+    }
     let mut current = load_layout();
     if let Some(cur) = current.as_mut() {
         let accepted = cur.merge_incoming(incoming);
@@ -82,7 +99,7 @@ pub fn broadcast_layout(doc: &Versioned<Canvas>) {
 pub fn sync_layout_with_peer(addr: SocketAddr, timeout: Duration) {
     if let Ok(remote_doc) = service::fetch_layout(addr, timeout) {
         if let Some(remote) = remote_doc {
-            update_incoming_layout(remote);
+            update_incoming_layout(addr.ip(), remote);
         }
     }
     if let Some(local) = load_layout() {

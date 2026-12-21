@@ -214,3 +214,153 @@ impl Default for Canvas {
         Self::new()
     }
 }
+
+const MAX_MONITORS: usize = 32;
+const MAX_LINKS: usize = 128;
+const MAX_ID: usize = 64;
+
+fn finite_coord(v: f64) -> bool {
+    v.is_finite() && v.abs() <= 100_000.0
+}
+
+fn finite_size(v: f64) -> bool {
+    v.is_finite() && v > 0.0 && v <= 10_000.0
+}
+
+fn id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_ID
+}
+
+/// Reject a canvas a peer could use to break crossing math or exhaust memory.
+/// Empty canvases are rejected: a sync must not wipe the local monitors.
+pub fn canvas_acceptable(canvas: &Canvas) -> bool {
+    if canvas.monitors.is_empty()
+        || canvas.monitors.len() > MAX_MONITORS
+        || canvas.links.len() > MAX_LINKS
+        || canvas.placements.len() > MAX_MONITORS
+    {
+        return false;
+    }
+    for (i, monitor) in canvas.monitors.iter().enumerate() {
+        if !id_ok(&monitor.id.device.0) {
+            return false;
+        }
+        if canvas.monitors[..i].iter().any(|other| other.id == monitor.id) {
+            return false;
+        }
+        if !finite_coord(monitor.origin_mm.0) || !finite_coord(monitor.origin_mm.1) {
+            return false;
+        }
+        let mm = monitor.effective_mm();
+        if !finite_size(mm.width) || !finite_size(mm.height) {
+            return false;
+        }
+        if monitor.pixels.width == 0
+            || monitor.pixels.height == 0
+            || monitor.pixels.width > 16_384
+            || monitor.pixels.height > 16_384
+        {
+            return false;
+        }
+        if !monitor.scale.is_finite() || monitor.scale <= 0.0 || monitor.scale > 8.0 {
+            return false;
+        }
+        if let Some(over) = monitor.override_physical_mm {
+            if !finite_size(over.width) || !finite_size(over.height) {
+                return false;
+            }
+        }
+    }
+    for link in &canvas.links {
+        if canvas.monitor(&link.from).is_none() || canvas.monitor(&link.to).is_none() {
+            return false;
+        }
+        if !link.from_along0.is_finite()
+            || !link.from_along1.is_finite()
+            || link.from_along1 < link.from_along0
+        {
+            return false;
+        }
+    }
+    for (device, placement) in &canvas.placements {
+        if !id_ok(&device.0) {
+            return false;
+        }
+        match placement {
+            Placement::Beside => {}
+            Placement::Inside {
+                host, window_mm, ..
+            } => {
+                if !id_ok(&host.0) {
+                    return false;
+                }
+                if let Some(rect) = window_mm {
+                    if ![rect.x, rect.y, rect.w, rect.h]
+                        .iter()
+                        .all(|v| v.is_finite())
+                    {
+                        return false;
+                    }
+                }
+            }
+            Placement::Lent { borrower, monitor } => {
+                if !id_ok(&borrower.0) || !id_ok(&monitor.device.0) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod acceptable_tests {
+    use super::*;
+
+    fn monitor(device: &str) -> Monitor {
+        Monitor {
+            id: MonitorId {
+                device: DeviceId(device.to_owned()),
+                local_index: 0,
+            },
+            origin_mm: (0.0, 0.0),
+            physical_mm: SizeMm {
+                width: 500.0,
+                height: 300.0,
+            },
+            pixels: SizePx {
+                width: 1920,
+                height: 1080,
+            },
+            scale: 1.0,
+            override_physical_mm: None,
+        }
+    }
+
+    #[test]
+    fn rejects_empty_nan_and_dangling_links() {
+        assert!(!canvas_acceptable(&Canvas::new()));
+        let mut ok = Canvas::new();
+        ok.monitors.push(monitor("local"));
+        assert!(canvas_acceptable(&ok));
+        let mut nan = ok.clone();
+        nan.monitors[0].origin_mm.0 = f64::NAN;
+        assert!(!canvas_acceptable(&nan));
+        let mut dangling = ok;
+        dangling.links.push(EdgeLink {
+            from: MonitorId {
+                device: DeviceId("local".into()),
+                local_index: 0,
+            },
+            from_edge: Edge::Right,
+            from_along0: 0.0,
+            from_along1: 10.0,
+            to: MonitorId {
+                device: DeviceId("missing".into()),
+                local_index: 0,
+            },
+            to_edge: Edge::Left,
+        });
+        assert!(!canvas_acceptable(&dangling));
+    }
+}

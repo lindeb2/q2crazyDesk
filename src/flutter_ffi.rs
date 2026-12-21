@@ -1069,7 +1069,6 @@ pub fn main_get_error() -> String {
 
 pub fn main_set_option(key: String, value: String) {
     if key == "q2-layout-doc" {
-        set_option(key, value.clone());
         let doc_opt = serde_json::from_str::<q2_sync::Versioned<q2_layout::Canvas>>(&value)
             .ok()
             .or_else(|| {
@@ -1088,7 +1087,13 @@ pub fn main_set_option(key: String, value: String) {
                 }
             });
         if let Some(doc) = doc_opt {
-            crate::q2_service::broadcast_layout(&doc);
+            if doc.version >= 1
+                && doc.version <= 1_000_000_000
+                && q2_layout::canvas_acceptable(&doc.value)
+            {
+                set_option(key, value);
+                crate::q2_service::broadcast_layout(&doc);
+            }
         }
         return;
     }

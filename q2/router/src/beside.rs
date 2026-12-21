@@ -205,8 +205,10 @@ impl Beside {
     }
 
     /// Install the canvas the editor saved. `None` restores the interim layout.
-    pub fn set_saved_layout(&mut self, canvas: Option<Canvas>) {
-        self.saved = canvas.and_then(|canvas| {
+    /// A live edit while captured returns control, because the links under the
+    /// cursor may have changed.
+    pub fn set_saved_layout(&mut self, canvas: Option<Canvas>) -> Vec<Out> {
+        let next = canvas.and_then(|canvas| {
             let has_local = canvas.monitors.iter().any(|m| m.id.device.0 == LOCAL);
             let has_remote = canvas.monitors.iter().any(|m| m.id.device.0 != LOCAL);
             if has_local && has_remote {
@@ -215,7 +217,14 @@ impl Beside {
                 None
             }
         });
+        let changed = self.saved != next;
+        self.saved = next;
         self.rebuild();
+        if changed && self.is_captured() {
+            self.release()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Which remote peers have a logged-in session. A peer that drops out
@@ -1698,5 +1707,22 @@ mod tests {
         b.set_ready(true);
         assert_eq!(b.handle(Input::Move { x: 1919, y: 540 }), Step::default());
         assert!(!b.is_captured());
+    }
+
+    #[test]
+    fn editing_the_saved_layout_releases_a_capture() {
+        let mut b = Beside::new();
+        b.set_local_panels(vec![panel()]);
+        b.set_saved_layout(Some(saved_canvas(Placement::Beside)));
+        b.set_remotes(vec![(PEER.to_owned(), OsFamily::Windows, true)]);
+        b.set_ready(true);
+        assert!(b.handle(Input::Move { x: 1919, y: 540 }).swallow);
+        let outs = b.set_saved_layout(Some(saved_canvas(Placement::Inside {
+            host: DeviceId(LOCAL.to_owned()),
+            mode: q2_layout::InsideMode::Windowed,
+            window_mm: None,
+        })));
+        assert!(!b.is_captured());
+        assert!(outs.iter().any(|out| matches!(out, Out::Leave { .. })));
     }
 }

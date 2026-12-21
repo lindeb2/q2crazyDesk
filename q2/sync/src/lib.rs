@@ -174,6 +174,7 @@ mod tests {
             doc.value.placement(&q2_layout::DeviceId("100.64.0.5".into())),
             q2_layout::Placement::Lent { .. }
         ));
+        assert!(q2_layout::canvas_acceptable(&doc.value));
     }
 
     #[test]

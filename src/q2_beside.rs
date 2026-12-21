@@ -577,7 +577,13 @@ mod control {
                 continue;
             }
             let placement = Config::get_option(&format!("q2-placement-{}", l.peer));
-            let is_inside = placement.starts_with("inside");
+            let canvas_inside = saved.as_ref().is_some_and(|canvas| {
+                matches!(
+                    canvas.placement(&q2_layout::DeviceId(l.peer.clone())),
+                    q2_layout::Placement::Inside { .. }
+                )
+            });
+            let is_inside = canvas_inside || placement.starts_with("inside");
             if is_inside {
                 any_inside = true;
             }
@@ -631,10 +637,10 @@ mod control {
             let mut outs = Vec::new();
             if use_saved {
                 b.set_target(None);
-                b.set_saved_layout(saved);
+                outs.extend(b.set_saved_layout(saved));
                 outs.extend(b.set_remotes(remotes));
             } else {
-                b.set_saved_layout(None);
+                outs.extend(b.set_saved_layout(None));
                 outs.extend(b.set_remotes(Vec::new()));
                 b.set_target(legacy);
             }
