@@ -222,7 +222,7 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
 
   Widget _buildDeviceRail(BuildContext context) {
     final lanPeers = gFFI.lanPeersModel.peers
-        .where((p) => isTailscalePeerId(p.id) || p.id.isNotEmpty)
+        .where((p) => isTailscalePeerId(p.id))
         .toList();
     final canvas = _canvasKey.currentState;
     final layout = parseLayoutDoc(_opt('q2-layout-doc'));

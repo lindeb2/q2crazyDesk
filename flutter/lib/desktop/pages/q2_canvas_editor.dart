@@ -127,7 +127,8 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
   }
 
   void _syncPeersToMonitors() {
-    final lanPeers = gFFI.lanPeersModel.peers;
+    final lanPeers =
+        gFFI.lanPeersModel.peers.where((p) => isTailscalePeerId(p.id)).toList();
     var changed = false;
     for (final peer in lanPeers) {
       if (!_monitors.any((m) => m.device == peer.id)) {
@@ -199,7 +200,8 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
       ));
     }
 
-    final lanPeers = gFFI.lanPeersModel.peers;
+    final lanPeers =
+        gFFI.lanPeersModel.peers.where((p) => isTailscalePeerId(p.id)).toList();
     for (final peer in lanPeers) {
       final current = _placements[peer.id];
       if (current == null || current.kind != Q2PlacementKind.inactive) {

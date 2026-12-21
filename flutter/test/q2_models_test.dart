@@ -15,6 +15,14 @@ void main() {
     expect(encodePairedIds(ids), '100.120.145.30,100.82.184.123');
   });
 
+  test('pairing list drops malformed and non-Tailscale entries', () {
+    final ids = parsePairedIds(
+        '100.120.145.30, macbook, 192.168.1.9, 100.200.1.1, , 100.82.184.123');
+    expect(ids, {'100.120.145.30', '100.82.184.123'});
+    expect(encodePairedIds({'win2', '100.82.184.123', '10.0.0.2'}),
+        '100.82.184.123');
+  });
+
   test('MAC lookup prefers stored option then q2-device-macs', () {
     expect(
       macForPeer(
@@ -142,6 +150,10 @@ void main() {
       tailscaleBannerText(
           'Tailscale is not running. Install it from https://tailscale.com/download and sign in to your personal tailnet.'),
       contains('tailscale.com/download'),
+    );
+    expect(
+      tailscaleBannerText('Tailscale did not answer. Check that it is running.'),
+      contains('did not answer'),
     );
   });
 }

@@ -1164,7 +1164,7 @@ class DiscoveredPeerCard extends BasePeerCard {
             .toSet();
         if (paired) {
           ids.remove(id);
-        } else {
+        } else if (_isTailscalePeer(id)) {
           ids.add(id);
         }
         final list = ids.toList()..sort();

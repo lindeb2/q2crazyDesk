@@ -17,12 +17,12 @@ Set<String> parsePairedIds(String raw) {
   return raw
       .split(',')
       .map((s) => s.trim())
-      .where((s) => s.isNotEmpty)
+      .where(isTailscalePeerId)
       .toSet();
 }
 
 String encodePairedIds(Set<String> ids) {
-  final sorted = ids.toList()..sort();
+  final sorted = ids.where(isTailscalePeerId).toList()..sort();
   return sorted.join(',');
 }
 
@@ -444,8 +444,12 @@ String pairingHint({required String name, required bool paired}) {
 
 String tailscaleBannerText(String netError) {
   if (netError.trim().isEmpty) return '';
-  if (netError.toLowerCase().contains('not running')) {
+  final lower = netError.toLowerCase();
+  if (lower.contains('not running')) {
     return 'Tailscale is not running. Install it from tailscale.com/download, sign in, and keep it connected.';
+  }
+  if (lower.contains('did not answer') || lower.contains('timed out')) {
+    return 'Tailscale did not answer. Check that it is running and signed in.';
   }
   return netError;
 }
