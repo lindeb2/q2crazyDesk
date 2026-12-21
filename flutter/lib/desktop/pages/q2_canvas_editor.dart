@@ -1,13 +1,15 @@
-import 'dart:convert';
 import 'dart:math';
 
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/desktop/q2/q2_models.dart';
+import 'package:flutter_hbb/desktop/q2/q2_theme.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
-/// Canvas Editor for physical monitor layout, snapping, and placements (R-UI-2, R-LAYOUT-1, R-LAYOUT-8, R-PLACE-5).
+/// Canvas Editor for physical monitor layout, snapping, and placements
+/// (R-UI-2, R-LAYOUT-1, R-LAYOUT-8, R-PLACE-5).
 class Q2CanvasEditor extends StatefulWidget {
   const Q2CanvasEditor({Key? key}) : super(key: key);
 
@@ -15,51 +17,28 @@ class Q2CanvasEditor extends StatefulWidget {
   State<Q2CanvasEditor> createState() => Q2CanvasEditorState();
 }
 
-class _EditorMonitor {
-  final String device;
-  final int index;
-  String name;
-  double xMm;
-  double yMm;
-  double widthMm;
-  double heightMm;
-  int widthPx;
-  int heightPx;
-
-  _EditorMonitor({
-    required this.device,
-    required this.index,
-    this.name = '',
-    required this.xMm,
-    required this.yMm,
-    required this.widthMm,
-    required this.heightMm,
-    required this.widthPx,
-    required this.heightPx,
-  });
-
-  String get id => '$device:$index';
-}
-
 class Q2CanvasEditorState extends State<Q2CanvasEditor> {
-  final List<_EditorMonitor> _monitors = [];
-  final Map<String, String> _placements = {};
+  final List<Q2Monitor> _monitors = [];
+  final Map<String, Q2Placement> _placements = {};
   final Set<String> _activeDevices = {'local'};
   int _version = 0;
-  String _activeProfile = 'Default';
-  double _scale = 0.22; // widget px per real mm
+  String _activeProfile = 'This computer';
+  double _scale = 0.28;
+  Offset _pan = Offset.zero;
   final Map<String, List<double>> _savedOrigins = {};
+  String? _draggingId;
 
   Set<String> get activeDevices => Set.unmodifiable(_activeDevices);
+
+  Map<String, Q2Placement> get placements => Map.unmodifiable(_placements);
 
   @override
   void initState() {
     super.initState();
     gFFI.lanPeersModel.addListener(_onPeersChanged);
     _loadLayout();
-
-    // Listen to real-time layout updates from peers over TCP port 21130
-    platformFFI.registerEventHandler('q2_layout_updated', 'q2_canvas_editor', (evt) async {
+    platformFFI.registerEventHandler('q2_layout_updated', 'q2_canvas_editor',
+        (evt) async {
       if (mounted) {
         _loadLayout();
       }
@@ -75,174 +54,141 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
 
   void _onPeersChanged() {
     _syncPeersToMonitors();
-    if (mounted) {
-      setState(() {});
-    }
+    if (mounted) setState(() {});
+  }
+
+  Q2Placement placementOf(String device) =>
+      _placements[device] ?? const Q2Placement(kind: Q2PlacementKind.beside);
+
+  void setPlacement(String device, Q2Placement placement) {
+    setState(() {
+      _placements[device] = placement;
+      if (placement.kind == Q2PlacementKind.inactive) {
+        _activeDevices.remove(device);
+      } else {
+        _activeDevices.add(device);
+      }
+    });
+    bind.mainSetOption(
+        key: 'q2-placement-$device', value: placement.optionValue);
+    _saveAndSync();
   }
 
   void setDeviceSessionActive(String device, bool active) {
     setState(() {
       if (active) {
         _activeDevices.add(device);
-        if (_placements[device] == 'Inactive' || _placements[device] == null) {
-          _placements[device] = 'Beside';
+        if (_placements[device] == null ||
+            _placements[device]!.kind == Q2PlacementKind.inactive) {
+          _placements[device] =
+              const Q2Placement(kind: Q2PlacementKind.beside);
         }
-
-        // Ensure monitor exists in _monitors
         if (!_monitors.any((m) => m.device == device)) {
-          double nextRightMm = _monitors.fold<double>(0.0, (prev, m) => max(prev, m.xMm + m.widthMm)) + 15.0;
-          Peer? peer;
-          for (final p in gFFI.lanPeersModel.peers) {
-            if (p.id == device) {
-              peer = p;
-              break;
-            }
-          }
-          final peerName = peer != null && peer.hostname.isNotEmpty ? peer.hostname : device;
-
-          _monitors.add(_EditorMonitor(
-            device: device,
-            index: 0,
-            name: peerName,
-            xMm: nextRightMm,
-            yMm: 0.0,
-            widthMm: 520.0,
-            heightMm: 293.0,
-            widthPx: 1920,
-            heightPx: 1080,
-          ));
+          _addPeerMonitor(device);
         }
       } else {
         _activeDevices.remove(device);
-        _placements[device] = 'Inactive';
+        _placements[device] =
+            const Q2Placement(kind: Q2PlacementKind.inactive);
       }
     });
     _saveAndSync();
   }
 
+  void _addPeerMonitor(String device) {
+    final nextRightMm = _monitors.fold<double>(
+            0.0, (prev, m) => max(prev, m.xMm + m.widthMm)) +
+        15.0;
+    Peer? peer;
+    for (final p in gFFI.lanPeersModel.peers) {
+      if (p.id == device) {
+        peer = p;
+        break;
+      }
+    }
+    final peerName = displayNameFor(
+      id: device,
+      hostname: peer?.hostname ?? '',
+      alias: peer?.alias ?? '',
+    );
+    final saved = _savedOrigins['$device:0'];
+    _monitors.add(Q2Monitor(
+      device: device,
+      index: 0,
+      name: peerName,
+      xMm: saved != null ? saved[0] : nextRightMm,
+      yMm: saved != null ? saved[1] : 0.0,
+      widthMm: 520.0,
+      heightMm: 293.0,
+      widthPx: 1920,
+      heightPx: 1080,
+    ));
+  }
+
   void _syncPeersToMonitors() {
     final lanPeers = gFFI.lanPeersModel.peers;
-    double nextRightMm = _monitors.fold<double>(0.0, (prev, m) => max(prev, m.xMm + m.widthMm)) + 15.0;
-    bool changed = false;
-
+    var changed = false;
     for (final peer in lanPeers) {
-      final dev = peer.id;
-      if (!_monitors.any((m) => m.device == dev)) {
-        final peerName = peer.hostname.isNotEmpty ? peer.hostname : (peer.alias.isNotEmpty ? peer.alias : dev);
-        final saved = _savedOrigins['$dev:0'];
-        final originX = saved != null ? saved[0] : nextRightMm;
-        final originY = saved != null ? saved[1] : 0.0;
-        if (saved == null) {
-          nextRightMm += 520.0 + 15.0;
-        }
-
-        _monitors.add(_EditorMonitor(
-          device: dev,
-          index: 0,
-          name: peerName,
-          xMm: originX,
-          yMm: originY,
-          widthMm: 520.0,
-          heightMm: 293.0,
-          widthPx: 1920,
-          heightPx: 1080,
-        ));
-
-        if (_placements[dev] == null || _placements[dev] == 'Beside') {
-          _placements[dev] = 'Beside';
-          _activeDevices.add(dev);
-        }
+      if (!_monitors.any((m) => m.device == peer.id)) {
+        _addPeerMonitor(peer.id);
+        _placements.putIfAbsent(
+            peer.id, () => const Q2Placement(kind: Q2PlacementKind.beside));
+        _activeDevices.add(peer.id);
         changed = true;
       }
     }
+    if (changed) _updateProfileIndicator();
+  }
 
-    if (changed) {
-      _updateProfileIndicator();
+  String _safeOption(String key) {
+    try {
+      return bind.mainGetOptionSync(key: key);
+    } catch (_) {
+      return '';
     }
   }
 
   void _loadLayout() {
     _savedOrigins.clear();
-
-    final raw = bind.mainGetOptionSync(key: 'q2-layout-doc');
-    if (raw.isNotEmpty) {
-      try {
-        final parsed = jsonDecode(raw) as Map<String, dynamic>;
-        _version = parsed['version'] as int? ?? 0;
-        // Accept both 'value' (Rust Versioned<Canvas>) and legacy 'data'
-        final data = (parsed['value'] ?? parsed['data']) as Map<String, dynamic>? ?? {};
-        final mons = data['monitors'] as List<dynamic>? ?? [];
-        for (final m in mons) {
-          final id = m['id'] as Map<String, dynamic>? ?? {};
-          final dev = id['device'] as String? ?? 'unknown';
-          final idx = id['local_index'] as int? ?? 0;
-          final origin = m['origin_mm'] as List<dynamic>? ?? [0.0, 0.0];
-          _savedOrigins['$dev:$idx'] = [
-            (origin[0] as num).toDouble(),
-            (origin[1] as num).toDouble(),
-          ];
-        }
-
-        final pls = data['placements'] as Map<String, dynamic>? ?? {};
-        _placements.clear();
-        pls.forEach((k, v) {
-          if (v is String) {
-            _placements[k] = v;
-          } else if (v is Map) {
-            _placements[k] = v.keys.first.toString();
-          }
-        });
-      } catch (e) {
-        debugPrint('Failed to parse q2-layout-doc: $e');
-      }
-    }
+    final parsed = parseLayoutDoc(_safeOption('q2-layout-doc'));
+    _version = parsed.version;
+    _savedOrigins.addAll(parsed.origins());
+    _placements
+      ..clear()
+      ..addAll(parsed.placements);
 
     _monitors.clear();
-    _activeDevices.clear();
-    _activeDevices.add('local');
+    _activeDevices
+      ..clear()
+      ..add('local');
 
-    // 1. Populate real local monitors
-    final localRaw = bind.mainGetOptionSync(key: 'q2-local-panels');
-    List<dynamic> localPanels = [];
-    if (localRaw.isNotEmpty) {
-      try {
-        localPanels = jsonDecode(localRaw) as List<dynamic>? ?? [];
-      } catch (_) {}
-    }
-
+    final localPanels = parsePanelList(_safeOption('q2-local-panels'));
     if (localPanels.isNotEmpty) {
       for (final p in localPanels) {
         final idx = (p['index'] as num?)?.toInt() ?? 0;
-        final wPx = (p['width'] as num?)?.toInt() ?? 1920;
-        final hPx = (p['height'] as num?)?.toInt() ?? 1080;
-        double wMm = (p['width_mm'] as num?)?.toDouble() ?? 0.0;
-        double hMm = (p['height_mm'] as num?)?.toDouble() ?? 0.0;
-        if (wMm <= 0.0) wMm = wPx * 25.4 / 96.0;
-        if (hMm <= 0.0) hMm = hPx * 25.4 / 96.0;
-
-        final saved = _savedOrigins['local:$idx'];
-        final originX = saved != null ? saved[0] : (idx * (wMm + 8.0));
-        final originY = saved != null ? saved[1] : 0.0;
-
-        _monitors.add(_EditorMonitor(
+        final monitor = Q2Monitor(
           device: 'local',
           index: idx,
           name: 'Screen ${idx + 1}',
-          xMm: originX,
-          yMm: originY,
-          widthMm: wMm,
-          heightMm: hMm,
-          widthPx: wPx,
-          heightPx: hPx,
-        ));
+          xMm: 0,
+          yMm: 0,
+          widthMm: 597,
+          heightMm: 336,
+          widthPx: 2560,
+          heightPx: 1440,
+        );
+        applyPanelSize(monitor, p);
+        final saved = _savedOrigins['local:$idx'];
+        monitor.xMm = saved != null ? saved[0] : (idx * (monitor.widthMm + 8.0));
+        monitor.yMm = saved != null ? saved[1] : 0.0;
+        _monitors.add(monitor);
       }
     } else {
-      // Fallback local monitor
       final saved = _savedOrigins['local:0'];
-      _monitors.add(_EditorMonitor(
+      _monitors.add(Q2Monitor(
         device: 'local',
         index: 0,
-        name: 'Main Display',
+        name: 'Main display',
         xMm: saved != null ? saved[0] : 0.0,
         yMm: saved != null ? saved[1] : 0.0,
         widthMm: 597.0,
@@ -252,89 +198,53 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
       ));
     }
 
-    // 2. Populate discovered peer monitors
     final lanPeers = gFFI.lanPeersModel.peers;
-    double nextRightMm = _monitors.fold<double>(0.0, (prev, m) => max(prev, m.xMm + m.widthMm)) + 15.0;
-
     for (final peer in lanPeers) {
-      final dev = peer.id;
-      final currentPl = _placements[dev];
-      if (currentPl != 'Inactive') {
-        _activeDevices.add(dev);
-        if (_placements[dev] == null) {
-          _placements[dev] = 'Beside';
-        }
+      final current = _placements[peer.id];
+      if (current == null || current.kind != Q2PlacementKind.inactive) {
+        _activeDevices.add(peer.id);
+        _placements.putIfAbsent(
+            peer.id, () => const Q2Placement(kind: Q2PlacementKind.beside));
       }
-
-      final peerName = peer.hostname.isNotEmpty ? peer.hostname : (peer.alias.isNotEmpty ? peer.alias : dev);
-      final saved = _savedOrigins['$dev:0'];
-      final originX = saved != null ? saved[0] : nextRightMm;
-      final originY = saved != null ? saved[1] : 0.0;
-      if (saved == null) {
-        nextRightMm += 520.0 + 15.0;
-      }
-
-      _monitors.add(_EditorMonitor(
-        device: dev,
-        index: 0,
-        name: peerName,
-        xMm: originX,
-        yMm: originY,
-        widthMm: 520.0,
-        heightMm: 293.0,
-        widthPx: 1920,
-        heightPx: 1080,
-      ));
+      _addPeerMonitor(peer.id);
     }
 
-    // 3. Asynchronously query real peer panel sizes without blocking UI
     Future.microtask(() async {
       for (final peer in lanPeers) {
         if (!peer.online) continue;
-        final dev = peer.id;
-        final peerRaw = await bind.mainGetOption(key: 'q2-peer-monitors:$dev');
-        if (peerRaw.isNotEmpty) {
-          try {
-            final list = jsonDecode(peerRaw) as List<dynamic>? ?? [];
-            if (list.isNotEmpty && mounted) {
-              final p0 = list[0];
-              final wPx = (p0['width'] as num?)?.toInt() ?? 1920;
-              final hPx = (p0['height'] as num?)?.toInt() ?? 1080;
-              double wMm = (p0['width_mm'] as num?)?.toDouble() ?? 0.0;
-              double hMm = (p0['height_mm'] as num?)?.toDouble() ?? 0.0;
-              if (wMm <= 0.0) wMm = wPx * 25.4 / 96.0;
-              if (hMm <= 0.0) hMm = hPx * 25.4 / 96.0;
-
-              for (final m in _monitors) {
-                if (m.device == dev && m.index == 0) {
-                  m.widthMm = wMm;
-                  m.heightMm = hMm;
-                  m.widthPx = wPx;
-                  m.heightPx = hPx;
-                }
-              }
-              setState(() {});
-            }
-          } catch (_) {}
+        final peerRaw = _safeOption('q2-peer-monitors:${peer.id}');
+        final list = parsePanelList(peerRaw);
+        if (list.isEmpty || !mounted) continue;
+        for (final m in _monitors) {
+          if (m.device == peer.id && m.index == 0) {
+            applyPanelSize(m, list[0]);
+          }
         }
+        if (mounted) setState(() {});
       }
     });
 
     _updateProfileIndicator();
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   void _updateProfileIndicator() {
-    final devSet = _monitors.map((m) => m.device).toSet();
-    _activeProfile = devSet.join(' + ');
+    final names = <String>[];
+    for (final m in _monitors) {
+      if (m.device == 'local') {
+        if (!names.contains('This computer')) names.add('This computer');
+      } else if (!names.contains(m.name.isNotEmpty ? m.name : m.device)) {
+        names.add(m.name.isNotEmpty ? m.name : m.device);
+      }
+    }
+    _activeProfile = names.isEmpty ? 'This computer' : names.join(' · ');
   }
 
-  void _checkBesideOrInside(_EditorMonitor moving) {
+  void _checkBesideOrInside(Q2Monitor moving) {
     if (moving.device == 'local') return;
 
-    // Check overlap with any local monitor
-    _EditorMonitor? host;
-    double maxOverlap = 0.0;
+    Q2Monitor? host;
+    var maxOverlap = 0.0;
     for (final other in _monitors) {
       if (other.device != 'local') continue;
       final x0 = max(moving.xMm, other.xMm);
@@ -350,42 +260,50 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
       }
     }
 
-    final movingArea = moving.widthMm * moving.heightMm;
+    final movingArea = max(1.0, moving.widthMm * moving.heightMm);
     if (host != null && (maxOverlap / movingArea) > 0.40) {
-      // Overlap detected: switch to Inside mode
-      final current = _placements[moving.device] ?? 'Beside';
-      if (!current.startsWith('Inside')) {
-        _placements[moving.device] = 'Inside:Windowed';
+      final current = placementOf(moving.device);
+      if (current.kind != Q2PlacementKind.insideWindow &&
+          current.kind != Q2PlacementKind.insideFullscreen) {
+        _placements[moving.device] = Q2Placement(
+          kind: Q2PlacementKind.insideWindow,
+          host: 'local',
+          hostMonitorIndex: host.index,
+        );
+        bind.mainSetOption(
+            key: 'q2-placement-${moving.device}', value: 'inside-windowed');
       }
     } else {
-      // Dragged out: revert to Beside
-      if (_placements[moving.device]?.startsWith('Inside') == true) {
-        _placements[moving.device] = 'Beside';
+      if (placementOf(moving.device).kind == Q2PlacementKind.insideWindow ||
+          placementOf(moving.device).kind == Q2PlacementKind.insideFullscreen) {
+        _placements[moving.device] =
+            const Q2Placement(kind: Q2PlacementKind.beside);
+        bind.mainSetOption(
+            key: 'q2-placement-${moving.device}', value: 'beside');
       }
       _snapMonitor(moving);
     }
   }
 
-  void _snapMonitor(_EditorMonitor moving) {
-    const double snapThresholdMm = 20.0;
-    const double gapMm = 8.0;
+  void _snapMonitor(Q2Monitor moving) {
+    const snapThresholdMm = 20.0;
+    const gapMm = 8.0;
 
     for (final other in _monitors) {
-      if (other == moving) continue;
+      if (identical(other, moving)) continue;
 
-      // Snap moving left to other right
-      final movingLeftToOtherRight = (moving.xMm - (other.xMm + other.widthMm + gapMm)).abs();
+      final movingLeftToOtherRight =
+          (moving.xMm - (other.xMm + other.widthMm + gapMm)).abs();
       if (movingLeftToOtherRight < snapThresholdMm) {
         moving.xMm = other.xMm + other.widthMm + gapMm;
       }
 
-      // Snap moving right to other left
-      final movingRightToOtherLeft = ((moving.xMm + moving.widthMm + gapMm) - other.xMm).abs();
+      final movingRightToOtherLeft =
+          ((moving.xMm + moving.widthMm + gapMm) - other.xMm).abs();
       if (movingRightToOtherLeft < snapThresholdMm) {
         moving.xMm = other.xMm - moving.widthMm - gapMm;
       }
 
-      // Snap Y alignment
       if ((moving.yMm - other.yMm).abs() < snapThresholdMm) {
         moving.yMm = other.yMm;
       }
@@ -394,31 +312,17 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
 
   Future<void> _saveAndSync() async {
     _version += 1;
-    final canvasData = {
-      'monitors': _monitors
-          .map((m) => {
-                'id': {'device': m.device, 'local_index': m.index},
-                'origin_mm': [m.xMm, m.yMm],
-                'physical_mm': {'width': m.widthMm, 'height': m.heightMm},
-                'pixels': {'width': m.widthPx, 'height': m.heightPx},
-                'scale': 1.0,
-                'override_physical_mm': null,
-              })
-          .toList(),
-      'placements': _placements,
-      'links': [],
-      'version': _version,
-    };
-
-    final layoutMap = {
-      'writer': 'local',
-      'version': _version,
-      'value': canvasData, // Rust Versioned<Canvas> has `pub value: T`
-      'data': canvasData,  // for backward compatibility
-    };
-
-    final rawJson = jsonEncode(layoutMap);
-    await bind.mainSetOption(key: 'q2-layout-doc', value: rawJson);
+    final rawJson = encodeLayoutDoc(
+      version: _version,
+      writer: 'local',
+      monitors: _monitors,
+      placements: _placements,
+    );
+    try {
+      await bind.mainSetOption(key: 'q2-layout-doc', value: rawJson);
+    } catch (e) {
+      debugPrint('Failed to save q2-layout-doc: $e');
+    }
   }
 
   @override
@@ -427,7 +331,6 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildToolbar(context),
-        const Divider(height: 1),
         Expanded(child: _buildCanvas(context)),
       ],
     );
@@ -435,46 +338,56 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
 
   Widget _buildToolbar(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      color: Theme.of(context).cardColor,
+      padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: Q2Theme.card(context),
+        border: Border(bottom: BorderSide(color: Q2Theme.border(context))),
+      ),
       child: Row(
         children: [
-          const Icon(Icons.dashboard_customize_outlined, size: 18, color: MyTheme.accent),
+          Icon(Icons.space_dashboard_outlined,
+              size: 18, color: Q2Theme.accent),
           const SizedBox(width: 8),
-          Text(
-            '${translate("Active Setup")}: $_activeProfile',
-            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+          Expanded(
+            child: Text(
+              _activeProfile,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 13,
+                color: Q2Theme.text(context),
+              ),
+            ),
           ),
-          const Spacer(),
           IconButton(
-            icon: const Icon(Icons.zoom_out, size: 18),
+            icon: const Icon(Icons.remove, size: 18),
             tooltip: 'Zoom out',
-            onPressed: () => setState(() => _scale = max(0.1, _scale - 0.04)),
+            onPressed: () => setState(() => _scale = max(0.12, _scale - 0.04)),
           ),
-          Text('${(_scale * 450).toInt()}%', style: const TextStyle(fontSize: 12)),
+          Text('${(_scale * 360).round()}%',
+              style: TextStyle(fontSize: 12, color: Q2Theme.secondary(context))),
           IconButton(
-            icon: const Icon(Icons.zoom_in, size: 18),
+            icon: const Icon(Icons.add, size: 18),
             tooltip: 'Zoom in',
-            onPressed: () => setState(() => _scale = min(0.6, _scale + 0.04)),
+            onPressed: () => setState(() => _scale = min(0.7, _scale + 0.04)),
           ),
-          const SizedBox(width: 8),
           IconButton(
             icon: const Icon(Icons.filter_center_focus, size: 18),
-            tooltip: 'Center View',
-            onPressed: () {
-              setState(() {
-                _scale = 0.22;
-              });
-            },
+            tooltip: 'Reset view',
+            onPressed: () => setState(() {
+              _scale = 0.28;
+              _pan = Offset.zero;
+            }),
           ),
-          const SizedBox(width: 8),
-          ElevatedButton.icon(
-            icon: const Icon(Icons.sync, size: 15),
-            label: Text(translate('Save & Broadcast')),
-            style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8)),
+          const SizedBox(width: 4),
+          Q2ActionButton(
+            label: 'Save layout',
+            icon: Icons.sync,
+            filled: true,
             onPressed: () async {
               await _saveAndSync();
-              BotToast.showText(text: translate('Layout synchronized to all devices'));
+              BotToast.showText(text: 'Layout saved and sent to paired computers');
             },
           ),
         ],
@@ -483,34 +396,56 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
   }
 
   Widget _buildCanvas(BuildContext context) {
-    return Container(
-      color: Theme.of(context).scaffoldBackgroundColor,
-      child: Stack(
-        children: [
-          CustomPaint(
-            size: Size.infinite,
-            painter: _GridAndLinksPainter(
-              monitors: _monitors.where((m) => _activeDevices.contains(m.device)).toList(),
-              scale: _scale,
-            ),
+    return GestureDetector(
+      onPanUpdate: (details) {
+        if (_draggingId != null) return;
+        setState(() => _pan += details.delta);
+      },
+      child: Container(
+        color: Q2Theme.bg(context),
+        child: ClipRect(
+          child: Stack(
+            children: [
+              CustomPaint(
+                size: Size.infinite,
+                painter: _GridAndLinksPainter(
+                  monitors: _monitors
+                      .where((m) => _activeDevices.contains(m.device))
+                      .toList(),
+                  scale: _scale,
+                  pan: _pan,
+                  dark: Q2Theme.isDark(context),
+                ),
+              ),
+              ..._monitors.map((m) => _buildDraggableMonitor(context, m)),
+              Positioned(
+                left: 16,
+                bottom: 14,
+                child: Text(
+                  'Drag monitors to match the desk. Drop one onto a screen for Inside. Linked edges are the exits.',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: Q2Theme.secondary(context),
+                  ),
+                ),
+              ),
+            ],
           ),
-          ..._monitors.map((m) => _buildDraggableMonitor(m)),
-        ],
+        ),
       ),
     );
   }
 
-  Widget _buildDraggableMonitor(_EditorMonitor m) {
-    final left = max(10.0, 40.0 + m.xMm * _scale);
-    final top = max(10.0, 40.0 + m.yMm * _scale);
-    final width = max(80.0, m.widthMm * _scale);
-    final height = max(55.0, m.heightMm * _scale);
+  Widget _buildDraggableMonitor(BuildContext context, Q2Monitor m) {
+    final left = 48.0 + m.xMm * _scale + _pan.dx;
+    final top = 36.0 + m.yMm * _scale + _pan.dy;
+    final width = max(92.0, m.widthMm * _scale);
+    final height = max(64.0, m.heightMm * _scale);
 
     final isLocal = m.device == 'local';
-    final placement = _placements[m.device] ?? 'Beside';
+    final placement = placementOf(m.device);
     final isActive = _activeDevices.contains(m.device);
 
-    // Look up peer if not local
     Peer? peer;
     if (!isLocal) {
       for (final p in gFFI.lanPeersModel.peers) {
@@ -527,29 +462,33 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
     String modeBadge;
 
     if (!isOnline) {
-      borderColor = Colors.grey.shade400;
-      fillColor = Colors.grey.withOpacity(0.08);
-      modeBadge = 'Sleeping (WoL)';
+      borderColor = Q2Theme.asleep;
+      fillColor = Q2Theme.asleep.withOpacity(0.08);
+      modeBadge = 'Asleep';
     } else if (!isActive) {
-      borderColor = Colors.blue.shade400;
-      fillColor = Colors.blue.withOpacity(0.06);
-      modeBadge = 'Available (Inactive)';
-    } else if (placement.startsWith('Inside')) {
-      borderColor = Colors.purple.shade400;
-      fillColor = Colors.purple.withOpacity(0.12);
-      modeBadge = 'Inside';
+      borderColor = Q2Theme.available;
+      fillColor = Q2Theme.available.withOpacity(0.08);
+      modeBadge = 'Idle';
+    } else if (placement.kind == Q2PlacementKind.insideWindow ||
+        placement.kind == Q2PlacementKind.insideFullscreen) {
+      borderColor = Q2Theme.inside;
+      fillColor = Q2Theme.inside.withOpacity(0.14);
+      modeBadge = placement.label;
+    } else if (placement.kind == Q2PlacementKind.lent) {
+      borderColor = Q2Theme.lent;
+      fillColor = Q2Theme.lent.withOpacity(0.14);
+      modeBadge = 'Lent';
     } else {
-      borderColor = isLocal ? MyTheme.accent : Colors.green.shade600;
-      fillColor = isLocal
-          ? Theme.of(context).colorScheme.primary.withOpacity(0.14)
-          : Colors.green.withOpacity(0.12);
-      modeBadge = isLocal ? 'Host' : 'Beside (KVM)';
+      borderColor = isLocal ? Q2Theme.accent : Q2Theme.online;
+      fillColor = (isLocal ? Q2Theme.accent : Q2Theme.online).withOpacity(0.12);
+      modeBadge = isLocal ? 'Host' : 'Beside';
     }
 
     return Positioned(
       left: left,
       top: top,
       child: GestureDetector(
+        onPanStart: (_) => _draggingId = m.id,
         onPanUpdate: (details) {
           setState(() {
             m.xMm += details.delta.dx / _scale;
@@ -558,66 +497,69 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
           });
         },
         onPanEnd: (_) {
+          _draggingId = null;
           _saveAndSync();
         },
         child: Container(
           width: width,
           height: height,
+          clipBehavior: Clip.hardEdge,
           decoration: BoxDecoration(
             color: fillColor,
-            border: Border.all(
-              color: borderColor,
-              width: isActive ? 2.2 : 1.2,
-            ),
-            borderRadius: BorderRadius.circular(8),
-            boxShadow: [
-              if (isActive)
-                BoxShadow(
-                  color: borderColor.withOpacity(0.18),
-                  blurRadius: 6,
-                  offset: const Offset(0, 2),
-                ),
-            ],
+            border: Border.all(color: borderColor, width: isActive ? 2 : 1.2),
+            borderRadius: BorderRadius.circular(10),
           ),
-          padding: const EdgeInsets.all(6),
+          padding: const EdgeInsets.all(8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Expanded(
                     child: Text(
                       m.name.isNotEmpty ? m.name : '${m.device} [${m.index}]',
                       style: TextStyle(
-                        fontWeight: FontWeight.bold,
+                        fontWeight: FontWeight.w700,
                         fontSize: 11,
-                        color: isOnline ? Theme.of(context).textTheme.titleSmall?.color : Colors.grey,
+                        color: isOnline
+                            ? Q2Theme.text(context)
+                            : Q2Theme.secondary(context),
                       ),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: borderColor.withOpacity(0.2),
-                      borderRadius: BorderRadius.circular(3),
-                    ),
+                  const SizedBox(width: 4),
+                  Flexible(
                     child: Text(
                       modeBadge,
-                      style: TextStyle(fontSize: 9, color: borderColor, fontWeight: FontWeight.bold),
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 9,
+                        color: borderColor,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ],
               ),
               const Spacer(),
               Text(
-                '${m.widthMm.toInt()}×${m.heightMm.toInt()} mm (${m.widthPx}×${m.heightPx})',
-                style: const TextStyle(fontSize: 9, color: Colors.grey),
+                '${m.widthMm.round()}×${m.heightMm.round()} mm',
+                style: TextStyle(
+                    fontSize: 10, color: Q2Theme.secondary(context)),
                 overflow: TextOverflow.ellipsis,
               ),
-              if (!isLocal && isActive && placement.startsWith('Inside')) ...[
-                const SizedBox(height: 3),
+              Text(
+                '${m.widthPx}×${m.heightPx}',
+                style: TextStyle(
+                    fontSize: 10, color: Q2Theme.secondary(context)),
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (!isLocal &&
+                  isActive &&
+                  (placement.kind == Q2PlacementKind.insideWindow ||
+                      placement.kind == Q2PlacementKind.insideFullscreen)) ...[
+                const SizedBox(height: 4),
                 _buildInsideModeSelector(m.device, placement),
               ],
             ],
@@ -627,118 +569,108 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
     );
   }
 
-  Widget _buildInsideModeSelector(String dev, String currentPlacement) {
-    final isFullscreen = currentPlacement == 'Inside:Fullscreen';
+  Widget _buildInsideModeSelector(String dev, Q2Placement current) {
+    final isFullscreen = current.kind == Q2PlacementKind.insideFullscreen;
+    Widget chip(String label, bool selected, VoidCallback onTap) {
+      return InkWell(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: selected ? Q2Theme.inside : Colors.transparent,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 9,
+              color: selected ? Colors.white : Q2Theme.inside,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      );
+    }
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-      decoration: BoxDecoration(
-        color: Colors.purple.withOpacity(0.2),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          InkWell(
-            onTap: () {
-              setState(() {
-                _placements[dev] = 'Inside:Windowed';
-              });
-              _saveAndSync();
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-              decoration: BoxDecoration(
-                color: !isFullscreen ? Colors.purple.shade600 : Colors.transparent,
-                borderRadius: BorderRadius.circular(3),
-              ),
-              child: Text(
-                'Window',
-                style: TextStyle(
-                  fontSize: 9,
-                  color: !isFullscreen ? Colors.white : Colors.purple.shade100,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 2),
-          InkWell(
-            onTap: () {
-              setState(() {
-                _placements[dev] = 'Inside:Fullscreen';
-              });
-              _saveAndSync();
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-              decoration: BoxDecoration(
-                color: isFullscreen ? Colors.purple.shade600 : Colors.transparent,
-                borderRadius: BorderRadius.circular(3),
-              ),
-              child: Text(
-                'Fullscreen',
-                style: TextStyle(
-                  fontSize: 9,
-                  color: isFullscreen ? Colors.white : Colors.purple.shade100,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        chip('Window', !isFullscreen, () {
+          setPlacement(
+              dev, const Q2Placement(kind: Q2PlacementKind.insideWindow));
+        }),
+        const SizedBox(width: 4),
+        chip('Fullscreen', isFullscreen, () {
+          setPlacement(
+              dev, const Q2Placement(kind: Q2PlacementKind.insideFullscreen));
+        }),
+      ],
     );
   }
 }
 
 class _GridAndLinksPainter extends CustomPainter {
-  final List<_EditorMonitor> monitors;
+  final List<Q2Monitor> monitors;
   final double scale;
+  final Offset pan;
+  final bool dark;
 
-  _GridAndLinksPainter({required this.monitors, required this.scale});
+  _GridAndLinksPainter({
+    required this.monitors,
+    required this.scale,
+    required this.pan,
+    required this.dark,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
     final paintGrid = Paint()
-      ..color = Colors.grey.withOpacity(0.08)
+      ..color = (dark ? Colors.white : Colors.black).withOpacity(0.04)
       ..strokeWidth = 1;
 
-    for (double x = 0; x < size.width; x += 30) {
+    const step = 28.0;
+    for (double x = pan.dx % step; x < size.width; x += step) {
       canvas.drawLine(Offset(x, 0), Offset(x, size.height), paintGrid);
     }
-    for (double y = 0; y < size.height; y += 30) {
+    for (double y = pan.dy % step; y < size.height; y += step) {
       canvas.drawLine(Offset(0, y), Offset(size.width, y), paintGrid);
     }
 
     final paintLink = Paint()
-      ..color = Colors.green.shade500
+      ..color = Q2Theme.accent
       ..strokeWidth = 3.5
       ..strokeCap = StrokeCap.round
       ..style = PaintingStyle.stroke;
 
-    // Draw active Beside boundary links between adjacent monitors
     for (int i = 0; i < monitors.length; i++) {
       for (int j = i + 1; j < monitors.length; j++) {
         final a = monitors[i];
         final b = monitors[j];
-        final ax = 40.0 + a.xMm * scale;
-        final ay = 40.0 + a.yMm * scale;
+        final ax = 48.0 + a.xMm * scale + pan.dx;
+        final ay = 36.0 + a.yMm * scale + pan.dy;
         final aw = a.widthMm * scale;
         final ah = a.heightMm * scale;
-
-        final bx = 40.0 + b.xMm * scale;
-        final by = 40.0 + b.yMm * scale;
+        final bx = 48.0 + b.xMm * scale + pan.dx;
+        final by = 36.0 + b.yMm * scale + pan.dy;
         final bw = b.widthMm * scale;
         final bh = b.heightMm * scale;
 
-        // Check horizontal adjacency (Beside crossing boundary)
-        if ((bx - (ax + aw)).abs() < 16 * scale || (ax - (bx + bw)).abs() < 16 * scale) {
+        if ((bx - (ax + aw)).abs() < 20 * scale ||
+            (ax - (bx + bw)).abs() < 20 * scale) {
           final top = max(ay, by);
           final bottom = min(ay + ah, by + bh);
           if (bottom > top) {
             final x = (bx >= ax) ? ax + aw : bx + bw;
             canvas.drawLine(Offset(x, top), Offset(x, bottom), paintLink);
+          }
+        }
+        if ((by - (ay + ah)).abs() < 20 * scale ||
+            (ay - (by + bh)).abs() < 20 * scale) {
+          final left = max(ax, bx);
+          final right = min(ax + aw, bx + bw);
+          if (right > left) {
+            final y = (by >= ay) ? ay + ah : by + bh;
+            canvas.drawLine(Offset(left, y), Offset(right, y), paintLink);
           }
         }
       }

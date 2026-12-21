@@ -1,23 +1,13 @@
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/desktop/pages/q2_canvas_editor.dart';
+import 'package:flutter_hbb/desktop/q2/q2_models.dart';
+import 'package:flutter_hbb/desktop/q2/q2_theme.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
-import 'package:get/get.dart';
 
 /// Settings tab for q2 Beside placement (R-INPUT-4, R-INPUT-5, R-INPUT-6).
-///
-/// Every option maps directly to a `Config::get_option` / `set_option` key on
-/// the Rust side.  The control thread in `q2_beside.rs` re-reads them every
-/// second, so changes take effect without a restart.
-
-const double _kCardFixedWidth = 540;
-const double _kCardLeftMargin = 15;
-const double _kContentHMargin = 15;
-const double _kCheckBoxLeftMargin = 10;
-const double _kListViewBottomMargin = 15;
-const double _kTitleFontSize = 20;
+/// Every option maps to a Config key. The control thread re-reads them live.
 
 class Q2BesideSettings extends StatefulWidget {
   const Q2BesideSettings({Key? key}) : super(key: key);
@@ -27,341 +17,303 @@ class Q2BesideSettings extends StatefulWidget {
 }
 
 class _Q2BesideSettingsState extends State<Q2BesideSettings> {
+  String _opt(String key) {
+    try {
+      return bind.mainGetOptionSync(key: key);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> _set(String key, String value) async {
+    await bind.mainSetOption(key: key, value: value);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final scrollController = ScrollController();
     return ListView(
-      controller: scrollController,
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
       children: [
-        _canvasEditorCard(context),
-        _placements(context),
-        _guards(context),
-        _hotkeys(context),
-        _cursor(context),
-        _wakeOnLan(context),
-      ],
-    ).marginOnly(bottom: _kListViewBottomMargin);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Canvas Editor (R-UI-2, R-LAYOUT-1)
-  // ---------------------------------------------------------------------------
-
-  Widget _canvasEditorCard(BuildContext context) {
-    return _card(title: 'Physical Canvas Editor', children: [
-      Container(
-        height: 360,
-        margin: const EdgeInsets.symmetric(
-            horizontal: _kContentHMargin, vertical: 8),
-        decoration: BoxDecoration(
-          border: Border.all(color: Theme.of(context).dividerColor),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: const Q2CanvasEditor(),
-      ),
-    ]);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Placements & Video (R-PLACE-1, R-PLACE-2, R-VIDEO-1, R-VIDEO-2, R-VIDEO-3)
-  // ---------------------------------------------------------------------------
-
-  Widget _placements(BuildContext context) {
-    return _card(title: 'Placement & Video (Inside / Beside)', children: [
-      _textOption(
-        context,
-        label: 'Placement mode',
-        key: 'q2-placement-default',
-        hint: 'beside, inside-windowed, inside-fullscreen',
-        helperText:
-            'Default placement for paired peers (beside, inside-windowed, inside-fullscreen)',
-      ),
-      _boolOption(
-        context,
-        'Auto-connect to discovered peers on startup',
-        'q2-auto-connect',
-        defaultValue: true,
-      ),
-      _boolOption(
-        context,
-        '4:4:4 true color mode for sharp text (VP9/AV1)',
-        'q2-inside-444',
-        defaultValue: true,
-      ),
-      _boolOption(
-        context,
-        'Display each remote monitor in its own window',
-        'displays-as-individual-windows',
-      ),
-      _boolOption(
-        context,
-        'Use all local displays for fullscreen remote session',
-        'use-all-my-displays-for-the-remote-session',
-      ),
-      _boolOption(
-        context,
-        'Forward peer audio to this computer (default for Inside)',
-        'q2-forward-audio',
-      ),
-    ]);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Guards (R-INPUT-4)
-  // ---------------------------------------------------------------------------
-
-  Widget _guards(BuildContext context) {
-    return _card(title: 'Switch guards', children: [
-      _deadZone(context),
-      _boolOption(context, 'Require modifier to cross', 'q2-require-modifier'),
-      _boolOption(context, 'Block while fullscreen', 'q2-block-fullscreen'),
-      _textOption(
-        context,
-        label: 'Fullscreen ignore list',
-        key: 'q2-fullscreen-ignore',
-        hint: 'app1.exe, app2.exe',
-        helperText: 'Comma-separated exe names (e.g. vlc.exe)',
-      ),
-    ]);
-  }
-
-  Widget _deadZone(BuildContext context) {
-    final stored = bind.mainGetOptionSync(key: 'q2-corner-dead-zone-mm');
-    final controller = TextEditingController(text: stored);
-    final typed = RxString(stored);
-    final saved = RxString(stored);
-
-    return Row(
-      children: [
-        Text(
-          '${translate("Corner dead zone (mm)")}: ',
-          style: const TextStyle(fontSize: 14),
-        ),
-        SizedBox(
-          width: 80,
-          child: TextField(
-            controller: controller,
-            onChanged: (v) => typed.value = v,
-            inputFormatters: [
-              FilteringTextInputFormatter.allow(RegExp(r'^[0-9]{0,3}$')),
-            ],
-            decoration: const InputDecoration(
-              hintText: '0',
-              contentPadding:
-                  EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+        _section(
+          context,
+          title: 'Desk layout',
+          subtitle:
+              'Drag monitors to their physical positions. Save sends the layout to paired computers.',
+          child: Container(
+            height: 380,
+            decoration: BoxDecoration(
+              border: Border.all(color: Q2Theme.border(context)),
+              borderRadius: BorderRadius.circular(12),
             ),
-          ).workaroundFreezeLinuxMint().marginOnly(right: 15),
-        ),
-        Obx(() => Offstage(
-              offstage: typed.value.trim() == saved.value.trim(),
-              child: ElevatedButton(
-                onPressed: () async {
-                  final v = controller.text.trim();
-                  await bind.mainSetOption(
-                      key: 'q2-corner-dead-zone-mm', value: v);
-                  typed.value = v;
-                  saved.value = v;
-                },
-                child: Text(translate('Apply')),
-              ),
-            )),
-      ],
-    ).marginOnly(left: _kContentHMargin);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Hotkeys (R-INPUT-5)
-  // ---------------------------------------------------------------------------
-
-  Widget _hotkeys(BuildContext context) {
-    return _card(title: 'Hotkeys', children: [
-      _textOption(
-        context,
-        label: 'Return home',
-        key: 'q2-hotkey-home',
-        hint: 'ctrl+alt+shift+escape',
-        helperText: 'Shortcut to release cursor to controller (default: ctrl+alt+shift+escape)',
-      ),
-      _textOption(
-        context,
-        label: 'Jump to peer',
-        key: 'q2-hotkey-peer',
-        hint: 'ctrl+alt+f1',
-        helperText: 'Shortcut to move cursor to peer (e.g. ctrl+alt+f1)',
-      ),
-    ]);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Cursor overlay (R-INPUT-6)
-  // ---------------------------------------------------------------------------
-
-  Widget _cursor(BuildContext context) {
-    return _card(title: 'Cursor', children: [
-      _boolOption(
-          context, 'Draw cursor on mouseless target', 'q2-draw-cursor'),
-    ]);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Wake-on-LAN (R-WAKE-1, R-WAKE-2)
-  // ---------------------------------------------------------------------------
-
-  Widget _wakeOnLan(BuildContext context) {
-    final macController = TextEditingController();
-    return _card(title: 'Wake-on-LAN', children: [
-      _textOption(
-        context,
-        label: 'Configured device MACs',
-        key: 'q2-device-macs',
-        hint: '100.64.0.2=AA:BB:CC:DD:EE:FF',
-        helperText: 'Pairs of peer address and MAC address (comma-separated)',
-      ),
-      Row(
-        children: [
-          Text(
-            '${translate("Target MAC")}: ',
-            style: const TextStyle(fontSize: 14),
+            clipBehavior: Clip.antiAlias,
+            child: const Q2CanvasEditor(),
           ),
-          const SizedBox(width: 8),
+        ),
+        _section(
+          context,
+          title: 'Pairing',
+          subtitle:
+              'A computer can connect only after both sides approve the pair.',
+          child: _pairingBody(context),
+        ),
+        _section(
+          context,
+          title: 'Placement and video',
+          child: Column(
+            children: [
+              _textOption(
+                context,
+                label: 'Default placement',
+                optionKey: 'q2-placement-default',
+                hint: 'beside',
+                helper: 'beside, inside-windowed, or inside-fullscreen',
+              ),
+              _boolOption(context, 'Auto-connect after start', 'q2-auto-connect',
+                  defaultValue: true),
+              _boolOption(context, '4:4:4 colour for sharp text', 'q2-inside-444',
+                  defaultValue: true),
+              _boolOption(context, 'Each remote monitor in its own window',
+                  'displays-as-individual-windows'),
+              _boolOption(context, 'Use all local displays for a fullscreen session',
+                  'use-all-my-displays-for-the-remote-session'),
+              _boolOption(context, 'Forward peer audio to this computer',
+                  'q2-forward-audio'),
+            ],
+          ),
+        ),
+        _section(
+          context,
+          title: 'Switch guards',
+          child: Column(
+            children: [
+              _textOption(
+                context,
+                label: 'Corner dead zone (mm)',
+                optionKey: 'q2-corner-dead-zone-mm',
+                hint: '0',
+                helper: 'No crossing within this many millimetres of a corner',
+                digitsOnly: true,
+              ),
+              _boolOption(
+                  context, 'Hold Ctrl to cross an edge', 'q2-require-modifier'),
+              _boolOption(context, 'Block crossing while an app is fullscreen',
+                  'q2-block-fullscreen'),
+              _textOption(
+                context,
+                label: 'Fullscreen ignore list',
+                optionKey: 'q2-fullscreen-ignore',
+                hint: 'vlc.exe, game.exe',
+                helper: 'Comma-separated executable names',
+              ),
+            ],
+          ),
+        ),
+        _section(
+          context,
+          title: 'Hotkeys',
+          child: Column(
+            children: [
+              _textOption(
+                context,
+                label: 'Return home',
+                optionKey: 'q2-hotkey-home',
+                hint: 'ctrl+alt+shift+escape',
+                helper: 'Release the cursor back to this computer',
+              ),
+              _textOption(
+                context,
+                label: 'Jump to peer',
+                optionKey: 'q2-hotkey-peer',
+                hint: 'ctrl+alt+f1',
+                helper: 'Move control to the paired computer',
+              ),
+            ],
+          ),
+        ),
+        _section(
+          context,
+          title: 'Cursor',
+          child: _boolOption(
+              context, 'Draw a cursor on a computer with no mouse', 'q2-draw-cursor'),
+        ),
+        _section(
+          context,
+          title: 'Wake-on-LAN',
+          child: Column(
+            children: [
+              _textOption(
+                context,
+                label: 'Device MAC addresses',
+                optionKey: 'q2-device-macs',
+                hint: '100.64.0.2=AA:BB:CC:DD:EE:FF',
+                helper: 'peer address=MAC, comma-separated',
+              ),
+              _wakeNow(context),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _pairingBody(BuildContext context) {
+    final paired = parsePairedIds(_opt('q2-paired'));
+    if (paired.isEmpty) {
+      return Text(
+        'No computers are paired yet. Use Pair on the workspace card, then do the same on the other computer.',
+        style: TextStyle(fontSize: 13, color: Q2Theme.secondary(context), height: 1.4),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: paired
+          .map((id) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: [
+                    const Q2StatusPill(label: 'Paired', color: Q2Theme.accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(id,
+                          style: TextStyle(color: Q2Theme.text(context))),
+                    ),
+                    Q2ActionButton(
+                      label: 'Unpair',
+                      icon: Icons.link_off,
+                      onPressed: () async {
+                        paired.remove(id);
+                        await _set('q2-paired', encodePairedIds(paired));
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                  ],
+                ),
+              ))
+          .toList(),
+    );
+  }
+
+  Widget _wakeNow(BuildContext context) {
+    final controller = TextEditingController();
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(
+        children: [
           Expanded(
             child: TextField(
-              controller: macController,
+              controller: controller,
               decoration: const InputDecoration(
+                labelText: 'Send wake packet to MAC',
                 hintText: 'AA:BB:CC:DD:EE:FF',
-                helperText: 'Send magic packet direct or via online peer relay',
-                contentPadding:
-                    EdgeInsets.symmetric(vertical: 12, horizontal: 12),
               ),
-            ).workaroundFreezeLinuxMint(),
+            ),
           ),
           const SizedBox(width: 8),
-          ElevatedButton(
+          Q2ActionButton(
+            label: 'Wake',
+            icon: Icons.alarm,
+            filled: true,
             onPressed: () async {
-              final target = macController.text.trim();
-              if (target.isNotEmpty) {
-                await bind.mainSetOption(
-                  key: 'q2-wake-trigger',
-                  value: target,
-                );
-                BotToast.showText(text: translate('Wake packet sent'));
-              }
+              final mac = controller.text.trim();
+              if (mac.isEmpty) return;
+              await _set('q2-wake-trigger', mac);
+              final res = _opt('q2-wake-peer:$mac');
+              BotToast.showText(
+                  text: res == 'OK' ? 'Wake packet sent' : 'Wake request queued');
             },
-            child: Text(translate('Wake')),
           ),
         ],
-      ).marginOnly(left: _kContentHMargin, right: _kContentHMargin, top: 4),
-    ]);
+      ),
+    );
   }
 
-  // ---------------------------------------------------------------------------
-  // Helpers
-  // ---------------------------------------------------------------------------
+  Widget _section(BuildContext context,
+      {required String title, String? subtitle, required Widget child}) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+      decoration: Q2Theme.panel(context),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title,
+              style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: Q2Theme.text(context))),
+          if (subtitle != null) ...[
+            const SizedBox(height: 4),
+            Text(subtitle,
+                style: TextStyle(
+                    fontSize: 12, color: Q2Theme.secondary(context), height: 1.35)),
+          ],
+          const SizedBox(height: 12),
+          child,
+        ],
+      ),
+    );
+  }
 
   Widget _boolOption(BuildContext context, String label, String key,
       {bool defaultValue = false}) {
-    final raw = bind.mainGetOptionSync(key: key);
-    bool value = raw.isEmpty ? defaultValue : (raw == 'Y');
-    final ref = value.obs;
-
-    onChanged(bool? option) async {
-      if (option != null) {
-        await bind.mainSetOption(key: key, value: option ? 'Y' : 'N');
-        ref.value = option;
-      }
-    }
-
-    return GestureDetector(
-      child: Obx(
-        () => Row(
-          children: [
-            Checkbox(value: ref.value, onChanged: onChanged)
-                .marginOnly(right: 5),
-            Expanded(child: Text(translate(label))),
-          ],
-        ),
-      ).marginOnly(left: _kCheckBoxLeftMargin),
-      onTap: () => onChanged(!ref.value),
-    );
+    final raw = _opt(key);
+    var value = raw.isEmpty ? defaultValue : raw == 'Y';
+    return StatefulBuilder(builder: (context, setLocal) {
+      return SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(label, style: TextStyle(fontSize: 13, color: Q2Theme.text(context))),
+        value: value,
+        activeColor: Q2Theme.accent,
+        onChanged: (v) async {
+          await _set(key, v ? 'Y' : 'N');
+          setLocal(() => value = v);
+        },
+      );
+    });
   }
 
   Widget _textOption(
     BuildContext context, {
     required String label,
-    required String key,
+    required String optionKey,
     String hint = '',
-    String? helperText,
+    String? helper,
+    bool digitsOnly = false,
   }) {
-    final stored = bind.mainGetOptionSync(key: key);
+    final stored = _opt(optionKey);
     final controller = TextEditingController(text: stored);
-    final typed = RxString(stored);
-    final saved = RxString(stored);
-
-    return Row(
-      children: [
-        Text(
-          '${translate(label)}: ',
-          style: const TextStyle(fontSize: 14),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: TextField(
-            controller: controller,
-            onChanged: (v) => typed.value = v,
-            decoration: InputDecoration(
-              hintText: hint,
-              helperText: helperText,
-              contentPadding:
-                  const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
-            ),
-          ).workaroundFreezeLinuxMint(),
-        ),
-        const SizedBox(width: 8),
-        Obx(() => Offstage(
-              offstage: typed.value.trim() == saved.value.trim(),
-              child: ElevatedButton(
-                onPressed: () async {
-                  final v = controller.text.trim();
-                  await bind.mainSetOption(key: key, value: v);
-                  typed.value = v;
-                  saved.value = v;
-                },
-                child: Text(translate('Apply')),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: TextField(
+              controller: controller,
+              inputFormatters: digitsOnly
+                  ? [FilteringTextInputFormatter.allow(RegExp(r'^[0-9]{0,3}$'))]
+                  : null,
+              decoration: InputDecoration(
+                labelText: label,
+                hintText: hint,
+                helperText: helper,
               ),
-            )),
-      ],
-    ).marginOnly(left: _kContentHMargin, right: _kContentHMargin);
-  }
-}
-
-Widget _card({required String title, required List<Widget> children}) {
-  return Row(
-    children: [
-      Flexible(
-        child: SizedBox(
-          width: _kCardFixedWidth,
-          child: Card(
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        translate(title),
-                        textAlign: TextAlign.start,
-                        style: const TextStyle(fontSize: _kTitleFontSize),
-                      ),
-                    ),
-                  ],
-                ).marginOnly(left: _kContentHMargin, top: 10, bottom: 10),
-                ...children
-                    .map((e) => e.marginOnly(top: 4, right: _kContentHMargin)),
-              ],
-            ).marginOnly(bottom: 10),
-          ).marginOnly(left: _kCardLeftMargin, top: 15),
-        ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Q2ActionButton(
+              label: 'Save',
+              icon: Icons.check,
+              onPressed: () async {
+                await _set(optionKey, controller.text.trim());
+                BotToast.showText(text: 'Saved $label');
+              },
+            ),
+          ),
+        ],
       ),
-    ],
-  );
+    );
+  }
 }
