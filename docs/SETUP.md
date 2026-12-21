@@ -103,14 +103,13 @@ Toolchain pins match RustDesk 1.5.0 CI (`docs/DECISIONS.md` D-003, D-004):
 | vcpkg (commit `9e593bb18ea69cc5095e012465dcd675a822ed0d`) | `C:\dev\vcpkg` (`VCPKG_ROOT`) |
 | Visual Studio 2022 Build Tools | `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools` |
 
-```bat
-call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-set VCPKG_ROOT=C:\dev\vcpkg
-set LIBCLANG_PATH=C:\dev\llvm\bin
-python build.py --flutter --hwcodec --vram --skip-portable-pack
+```powershell
+.\scripts\build_local_win.ps1
 ```
 
-The app is `flutter\build\windows\x64\runner\Release\rustdesk.exe` until rebranding lands.
+The helper regenerates the Flutter Rust bridge, sets the Visual Studio, vcpkg, and LLVM build environment, and runs the release build. It skips packaging the portable archive. The app is `flutter\build\windows\x64\runner\Release\rustdesk.exe` until rebranding lands.
+
+Measured on `win1` on 2026-12-22: the first successful release build took 7m 29s; an unchanged incremental build took 42.3s.
 
 q2 unit tests (no Flutter):
 
