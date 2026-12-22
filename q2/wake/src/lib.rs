@@ -51,17 +51,35 @@ pub fn magic_packet(mac: MacAddr) -> [u8; 102] {
 }
 
 
-/// Send a Wake-on-LAN magic packet over local UDP broadcast.
-pub fn send_magic_packet(mac: MacAddr) -> std::io::Result<()> {
+fn send_magic_packet_to(mac: MacAddr, addrs: &[std::net::SocketAddr]) -> std::io::Result<()> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
     socket.set_broadcast(true)?;
     let pkt = magic_packet(mac);
-    let port_9 = socket.send_to(&pkt, "255.255.255.255:9");
-    let port_7 = socket.send_to(&pkt, "255.255.255.255:7");
-    match (port_9, port_7) {
-        (Ok(_), _) | (_, Ok(_)) => Ok(()),
-        (Err(err), Err(_)) => Err(err),
+    let mut sent = false;
+    let mut first_err = None;
+    for addr in addrs {
+        match socket.send_to(&pkt, addr) {
+            Ok(_) => sent = true,
+            Err(err) if first_err.is_none() => first_err = Some(err),
+            Err(_) => {}
+        }
     }
+    if sent {
+        Ok(())
+    } else {
+        Err(first_err.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "no target addresses")
+        }))
+    }
+}
+
+/// Send a Wake-on-LAN magic packet over local UDP broadcast.
+pub fn send_magic_packet(mac: MacAddr) -> std::io::Result<()> {
+    let targets = [
+        std::net::SocketAddr::from(([255, 255, 255, 255], 9)),
+        std::net::SocketAddr::from(([255, 255, 255, 255], 7)),
+    ];
+    send_magic_packet_to(mac, &targets)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +146,14 @@ mod tests {
     #[test]
     fn send_magic_packet_succeeds() {
         let mac = MacAddr::parse("11:22:33:44:55:66").unwrap();
-        assert!(send_magic_packet(mac).is_ok());
+        let recv = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        recv.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let addr = recv.local_addr().unwrap();
+        assert!(send_magic_packet_to(mac, &[addr]).is_ok());
+        let mut buf = [0u8; 128];
+        let (n, _) = recv.recv_from(&mut buf).unwrap();
+        assert_eq!(n, 102);
+        assert_eq!(&buf[..102], &magic_packet(mac));
     }
 }
