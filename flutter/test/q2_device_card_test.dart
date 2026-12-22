@@ -43,10 +43,13 @@ void main() {
     expect(find.text('Studio Mac'), findsOneWidget);
     expect(find.text('Beside active'), findsOneWidget);
     expect(find.text('Paired'), findsOneWidget);
+    expect(find.text('Beside'), findsOneWidget);
+    expect(find.text('Beside on'), findsNothing);
     expect(find.text('Connect'), findsOneWidget);
     expect(find.text('Inside'), findsOneWidget);
     expect(find.text('Lent'), findsOneWidget);
     expect(find.text('Files'), findsOneWidget);
+    expect(find.text('Manage'), findsOneWidget);
     expect(find.text('Unpair'), findsOneWidget);
     expect(find.textContaining('Confirm Pair on Studio Mac'), findsOneWidget);
     expect(find.text('Wake'), findsNothing);
@@ -74,10 +77,39 @@ void main() {
 
     expect(find.text('Asleep'), findsOneWidget);
     expect(find.text('Unpaired'), findsOneWidget);
+    expect(find.text('Beside'), findsNothing);
     expect(find.text('Wake'), findsOneWidget);
     expect(find.text('Pair'), findsOneWidget);
+    expect(find.text('Manage'), findsOneWidget);
     expect(find.text('Connect'), findsNothing);
+    expect(find.text('Inside'), findsNothing);
+    expect(find.text('Lent'), findsNothing);
     expect(find.textContaining('pair this computer'), findsOneWidget);
+  });
+
+  testWidgets('unpaired online card shows Online and Unpaired without Beside',
+      (tester) async {
+    await tester.pumpWidget(wrap(const Q2DeviceCard(
+      data: Q2DeviceCardData(
+        id: '100.120.145.30',
+        name: 'Johans',
+        platform: 'Windows',
+        isLocal: false,
+        online: true,
+        paired: false,
+        besideActive: false,
+        placementLabel: 'Beside',
+      ),
+    )));
+
+    expect(find.text('Online'), findsOneWidget);
+    expect(find.text('Unpaired'), findsOneWidget);
+    expect(find.text('Beside'), findsNothing);
+    expect(find.text('Beside active'), findsNothing);
+    expect(find.text('Pair'), findsOneWidget);
+    expect(find.text('Manage'), findsOneWidget);
+    expect(find.text('Wake'), findsNothing);
+    expect(find.text('Connect'), findsNothing);
   });
 
   testWidgets('waking card disables Wake and shows progress', (tester) async {

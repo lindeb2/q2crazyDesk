@@ -75,6 +75,7 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
       _paired = paired;
       _netError = err;
     });
+    _canvasKey.currentState?.syncPairing();
   }
 
   Future<void> _setPaired(String id, bool paired) async {
@@ -265,11 +266,14 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
           if (lanPeers.isEmpty)
             Q2EmptyPeers(tailscaleDown: isTailscaleDown(_netError)),
           ...lanPeers.map((peer) {
+            final paired = _paired.contains(peer.id);
             final placement = canvas?.placementOf(peer.id) ??
                 layout.placements[peer.id] ??
                 const Q2Placement(kind: Q2PlacementKind.beside);
-            final besideActive =
-                canvas?.activeDevices.contains(peer.id) ?? peer.online;
+            final besideActive = paired &&
+                peer.online &&
+                placement.kind == Q2PlacementKind.beside &&
+                (canvas?.activeDevices.contains(peer.id) ?? false);
             return Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: Q2DeviceCard(
@@ -280,10 +284,8 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
                   platform: peer.platform,
                   isLocal: false,
                   online: peer.online,
-                  paired: _paired.contains(peer.id),
-                  besideActive: besideActive &&
-                      peer.online &&
-                      placement.kind == Q2PlacementKind.beside,
+                  paired: paired,
+                  besideActive: besideActive,
                   placementLabel: placement.label,
                   waking: _waking.contains(peer.id) && !peer.online,
                   mac: macForPeer(

@@ -9,6 +9,66 @@ import 'package:flutter_hbb/desktop/q2/q2_workspace_chrome.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
+const double kCanvasOriginX = 48.0;
+const double kCanvasOriginY = 36.0;
+const double kCanvasPeerGapMm = 8.0;
+const double kCanvasDetachedMm = 120.0;
+
+Size canvasTileSize(Q2Monitor monitor, double scale) {
+  return Size(
+    max(1.0, monitor.widthMm * scale),
+    max(1.0, monitor.heightMm * scale),
+  );
+}
+
+Rect canvasMonitorRect(
+  Q2Monitor monitor, {
+  required double scale,
+  required Offset pan,
+}) {
+  final size = canvasTileSize(monitor, scale);
+  return Rect.fromLTWH(
+    kCanvasOriginX + monitor.xMm * scale + pan.dx,
+    kCanvasOriginY + monitor.yMm * scale + pan.dy,
+    size.width,
+    size.height,
+  );
+}
+
+bool canvasTilesOverlap(Rect a, Rect b) => a.overlaps(b);
+
+bool canvasTileIsCompact(Size size) => size.width < 128 || size.height < 86;
+
+Offset defaultPeerOriginMm(
+  List<Q2Monitor> monitors, {
+  double gapMm = kCanvasPeerGapMm,
+}) {
+  final locals = monitors.where((m) => m.device == 'local').toList();
+  final pool = locals.isNotEmpty ? locals : monitors;
+  if (pool.isEmpty) return Offset(gapMm, 0);
+  final right = pool.map((m) => m.xMm + m.widthMm).reduce(max);
+  final top = pool.map((m) => m.yMm).reduce(min);
+  return Offset(right + gapMm, top);
+}
+
+bool monitorNearCluster(
+  Q2Monitor peer,
+  List<Q2Monitor> locals, {
+  double slackMm = kCanvasDetachedMm,
+}) {
+  if (locals.isEmpty) return true;
+  final left = locals.map((m) => m.xMm).reduce(min) - slackMm;
+  final top = locals.map((m) => m.yMm).reduce(min) - slackMm;
+  final right = locals.map((m) => m.xMm + m.widthMm).reduce(max) + slackMm;
+  final bottom = locals.map((m) => m.yMm + m.heightMm).reduce(max) + slackMm;
+  final peerRight = peer.xMm + peer.widthMm;
+  final peerBottom = peer.yMm + peer.heightMm;
+  return peer.xMm < right &&
+      peerRight > left &&
+      peer.yMm < bottom &&
+      peerBottom > top;
+}
+
 /// Canvas Editor for physical monitor layout, snapping, and placements
 /// (R-UI-2, R-LAYOUT-1, R-LAYOUT-8, R-PLACE-5).
 class Q2CanvasEditor extends StatefulWidget {
@@ -28,12 +88,25 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
   Offset _pan = Offset.zero;
   bool _needsFit = true;
   bool _fitScheduled = false;
+  bool _viewLocked = false;
+  Size? _fittedFor;
   final Map<String, List<double>> _savedOrigins = {};
   String? _draggingId;
+  Set<String> _paired = {};
 
   Set<String> get activeDevices => Set.unmodifiable(_activeDevices);
 
   Map<String, Q2Placement> get placements => Map.unmodifiable(_placements);
+
+  void syncPairing() {
+    final before = _paired;
+    _paired = parsePairedIds(_safeOption('q2-paired'));
+    if (before.length == _paired.length && before.containsAll(_paired)) {
+      return;
+    }
+    _syncPeersToMonitors();
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
@@ -98,9 +171,6 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
   }
 
   void _addPeerMonitor(String device) {
-    final nextRightMm =
-        _monitors.fold<double>(0.0, (prev, m) => max(prev, m.xMm + m.widthMm)) +
-            15.0;
     Peer? peer;
     for (final p in gFFI.lanPeersModel.peers) {
       if (p.id == device) {
@@ -114,12 +184,13 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
       alias: peer?.alias ?? '',
     );
     final saved = _savedOrigins['$device:0'];
+    final fallback = defaultPeerOriginMm(_monitors);
     _monitors.add(Q2Monitor(
       device: device,
       index: 0,
       name: peerName,
-      xMm: saved != null ? saved[0] : nextRightMm,
-      yMm: saved != null ? saved[1] : 0.0,
+      xMm: saved != null ? saved[0] : fallback.dx,
+      yMm: saved != null ? saved[1] : fallback.dy,
       widthMm: 520.0,
       heightMm: 293.0,
       widthPx: 1920,
@@ -127,11 +198,87 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
     ));
   }
 
+  void _placeDetachedPeersBesideLocal() {
+    final locals = _monitors.where((m) => m.device == 'local').toList();
+    if (locals.isEmpty) return;
+    var right = locals.map((m) => m.xMm + m.widthMm).reduce(max);
+    final top = locals.map((m) => m.yMm).reduce(min);
+    for (final peer in _monitors.where((m) => m.device != 'local')) {
+      if (monitorNearCluster(peer, locals)) {
+        right = max(right, peer.xMm + peer.widthMm);
+        continue;
+      }
+      peer.xMm = right + kCanvasPeerGapMm;
+      peer.yMm = top;
+      right = peer.xMm + peer.widthMm;
+    }
+  }
+
+  void _applyLocalPanelOrigins(List<Map<String, dynamic>> panels) {
+    if (panels.isEmpty) return;
+    Map<String, dynamic>? anchor;
+    for (final panel in panels) {
+      final x = (panel['x'] as num?)?.toInt() ?? 0;
+      final y = (panel['y'] as num?)?.toInt() ?? 0;
+      final w = (panel['width'] as num?)?.toInt() ?? 0;
+      final h = (panel['height'] as num?)?.toInt() ?? 0;
+      if (x <= 0 && y <= 0 && x + w > 0 && y + h > 0) {
+        anchor = panel;
+        break;
+      }
+    }
+    anchor ??= panels.reduce((a, b) {
+      final ay = (a['y'] as num?)?.toInt() ?? 0;
+      final by = (b['y'] as num?)?.toInt() ?? 0;
+      if (ay != by) return ay <= by ? a : b;
+      final ax = (a['x'] as num?)?.toInt() ?? 0;
+      final bx = (b['x'] as num?)?.toInt() ?? 0;
+      return ax <= bx ? a : b;
+    });
+    final ax = (anchor['x'] as num?)?.toDouble() ?? 0;
+    final ay = (anchor['y'] as num?)?.toDouble() ?? 0;
+    final aw = max(1, (anchor['width'] as num?)?.toInt() ?? 1);
+    final ah = max(1, (anchor['height'] as num?)?.toInt() ?? 1);
+    var awMm = (anchor['width_mm'] as num?)?.toDouble() ?? 0;
+    var ahMm = (anchor['height_mm'] as num?)?.toDouble() ?? 0;
+    if (awMm <= 0) awMm = aw * 25.4 / 96.0;
+    if (ahMm <= 0) ahMm = ah * 25.4 / 96.0;
+    final mmPerPxX = awMm / aw;
+    final mmPerPxY = ahMm / ah;
+    for (final monitor in _monitors.where((m) => m.device == 'local')) {
+      if (_savedOrigins.containsKey(monitor.id)) continue;
+      Map<String, dynamic>? panel;
+      for (final item in panels) {
+        if (((item['index'] as num?)?.toInt() ?? 0) == monitor.index) {
+          panel = item;
+          break;
+        }
+      }
+      if (panel == null) continue;
+      final px = (panel['x'] as num?)?.toDouble() ?? 0;
+      final py = (panel['y'] as num?)?.toDouble() ?? 0;
+      monitor.xMm = (px - ax) * mmPerPxX;
+      monitor.yMm = (py - ay) * mmPerPxY;
+    }
+  }
+
   void _syncPeersToMonitors() {
+    _paired = parsePairedIds(_safeOption('q2-paired'));
     final lanPeers =
         gFFI.lanPeersModel.peers.where((p) => isTailscalePeerId(p.id)).toList();
     var changed = false;
+    _monitors.removeWhere((monitor) {
+      if (monitor.device == 'local') return false;
+      final visible = _paired.contains(monitor.device) &&
+          lanPeers.any((p) => p.id == monitor.device);
+      if (!visible) {
+        _activeDevices.remove(monitor.device);
+        changed = true;
+      }
+      return !visible;
+    });
     for (final peer in lanPeers) {
+      if (!_paired.contains(peer.id)) continue;
       if (!_monitors.any((m) => m.device == peer.id)) {
         _addPeerMonitor(peer.id);
         _placements.putIfAbsent(
@@ -141,7 +288,9 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
       }
     }
     if (changed) {
+      _placeDetachedPeersBesideLocal();
       _needsFit = true;
+      _viewLocked = false;
       _updateProfileIndicator();
     }
   }
@@ -156,7 +305,9 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
 
   void _loadLayout() {
     _needsFit = true;
+    _viewLocked = false;
     _savedOrigins.clear();
+    _paired = parsePairedIds(_safeOption('q2-paired'));
     final parsed = parseLayoutDoc(_safeOption('q2-layout-doc'));
     _version = parsed.version;
     _savedOrigins.addAll(parsed.origins());
@@ -191,6 +342,7 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
         monitor.yMm = saved != null ? saved[1] : 0.0;
         _monitors.add(monitor);
       }
+      _applyLocalPanelOrigins(localPanels);
     } else {
       final saved = _savedOrigins['local:0'];
       _monitors.add(Q2Monitor(
@@ -209,6 +361,7 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
     final lanPeers =
         gFFI.lanPeersModel.peers.where((p) => isTailscalePeerId(p.id)).toList();
     for (final peer in lanPeers) {
+      if (!_paired.contains(peer.id)) continue;
       final current = _placements[peer.id];
       if (current == null || current.kind != Q2PlacementKind.inactive) {
         _activeDevices.add(peer.id);
@@ -217,6 +370,7 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
       }
       _addPeerMonitor(peer.id);
     }
+    _placeDetachedPeersBesideLocal();
 
     Future.microtask(() async {
       for (final peer in lanPeers) {
@@ -386,6 +540,7 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
             tooltip: 'Zoom out',
             onPressed: () => setState(() {
               _needsFit = false;
+              _viewLocked = true;
               _scale = max(0.12, _scale - 0.04);
             }),
           ),
@@ -397,13 +552,17 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
             tooltip: 'Zoom in',
             onPressed: () => setState(() {
               _needsFit = false;
+              _viewLocked = true;
               _scale = min(0.7, _scale + 0.04);
             }),
           ),
           IconButton(
             icon: const Icon(Icons.filter_center_focus, size: 18),
             tooltip: 'Reset view',
-            onPressed: () => setState(() => _needsFit = true),
+            onPressed: () => setState(() {
+              _needsFit = true;
+              _viewLocked = false;
+            }),
           ),
           Q2ActionButton(
             label: 'Save layout',
@@ -422,14 +581,22 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
 
   Widget _buildCanvas(BuildContext context) {
     return LayoutBuilder(builder: (context, constraints) {
-      if (_needsFit && !_fitScheduled) {
+      final size = Size(constraints.maxWidth, constraints.maxHeight);
+      final sizeReady = size.width >= 32 && size.height >= 32;
+      if (sizeReady &&
+          !_viewLocked &&
+          !_fitScheduled &&
+          (_needsFit || _fittedFor != size)) {
         _fitScheduled = true;
-        final size = Size(constraints.maxWidth, constraints.maxHeight);
         WidgetsBinding.instance.addPostFrameCallback((_) {
           _fitScheduled = false;
-          if (!mounted || !_needsFit) return;
+          if (!mounted || _viewLocked) return;
+          if (!_needsFit && _fittedFor == size) return;
+          final visible = _monitors
+              .where((m) => _activeDevices.contains(m.device))
+              .toList();
           final view = fitCanvasView(
-            _monitors,
+            visible.isEmpty ? _monitors : visible,
             width: size.width,
             height: size.height,
           );
@@ -437,6 +604,7 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
             _scale = view.scale;
             _pan = Offset(view.panX, view.panY);
             _needsFit = false;
+            _fittedFor = size;
           });
         });
       }
@@ -445,6 +613,7 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
           if (_draggingId != null) return;
           setState(() {
             _needsFit = false;
+            _viewLocked = true;
             _pan += details.delta;
           });
         },
@@ -488,10 +657,15 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
   }
 
   Widget _buildDraggableMonitor(BuildContext context, Q2Monitor m) {
-    final left = 48.0 + m.xMm * _scale + _pan.dx;
-    final top = 36.0 + m.yMm * _scale + _pan.dy;
-    final width = max(92.0, m.widthMm * _scale);
-    final height = max(m.device == 'local' ? 64.0 : 96.0, m.heightMm * _scale);
+    if (m.device != 'local' && !_paired.contains(m.device)) {
+      return const SizedBox.shrink();
+    }
+    final rect = canvasMonitorRect(m, scale: _scale, pan: _pan);
+    final left = rect.left;
+    final top = rect.top;
+    final width = rect.width;
+    final height = rect.height;
+    final compact = canvasTileIsCompact(Size(width, height));
 
     final isLocal = m.device == 'local';
     final placement = placementOf(m.device);
@@ -541,6 +715,7 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
       child: GestureDetector(
         onPanStart: (_) {
           _needsFit = false;
+          _viewLocked = true;
           _draggingId = m.id;
         },
         onPanUpdate: (details) {
@@ -563,82 +738,90 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
             border: Border.all(color: borderColor, width: isActive ? 2 : 1.2),
             borderRadius: BorderRadius.circular(10),
           ),
-          padding: const EdgeInsets.all(8),
+          padding: EdgeInsets.all(compact ? 4 : 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      m.name.isNotEmpty ? m.name : '${m.device} [${m.index}]',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 11,
-                        color: isOnline
-                            ? Q2Theme.text(context)
-                            : Q2Theme.secondary(context),
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      modeBadge,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 9,
-                        color: borderColor,
-                        fontWeight: FontWeight.w700,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        m.name.isNotEmpty ? m.name : '${m.device} [${m.index}]',
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: compact ? 10 : 11,
+                          color: isOnline
+                              ? Q2Theme.text(context)
+                              : Q2Theme.secondary(context),
+                        ),
                       ),
                     ),
                   ),
+                  if (!compact) ...[
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        modeBadge,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 9,
+                          color: borderColor,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
-              const Spacer(),
-              Text(
-                '${m.widthMm.round()}×${m.heightMm.round()} mm',
-                style:
-                    TextStyle(fontSize: 10, color: Q2Theme.secondary(context)),
-                overflow: TextOverflow.ellipsis,
-              ),
-              Text(
-                '${m.widthPx}×${m.heightPx}',
-                style:
-                    TextStyle(fontSize: 10, color: Q2Theme.secondary(context)),
-                overflow: TextOverflow.ellipsis,
-              ),
-              if (!isLocal && isActive) ...[
-                const SizedBox(height: 4),
-                Q2PlacementSwitcher(
-                  kind: placement.kind,
-                  onChanged: (kind) {
-                    if (kind == Q2PlacementKind.lent) {
-                      setPlacement(
-                        m.device,
-                        Q2Placement(
-                          kind: Q2PlacementKind.lent,
-                          host: 'local',
-                          monitorDevice: m.device,
-                          hostMonitorIndex: m.index,
-                        ),
-                      );
-                    } else if (kind == Q2PlacementKind.insideWindow) {
-                      setPlacement(
-                          m.device,
-                          const Q2Placement(
-                              kind: Q2PlacementKind.insideWindow));
-                    } else {
-                      setPlacement(m.device,
-                          const Q2Placement(kind: Q2PlacementKind.beside));
-                    }
-                  },
+              if (!compact) ...[
+                const Spacer(),
+                Text(
+                  '${m.widthMm.round()}×${m.heightMm.round()} mm',
+                  style:
+                      TextStyle(fontSize: 10, color: Q2Theme.secondary(context)),
+                  overflow: TextOverflow.ellipsis,
                 ),
-                if (placement.kind == Q2PlacementKind.insideWindow ||
-                    placement.kind == Q2PlacementKind.insideFullscreen) ...[
+                Text(
+                  '${m.widthPx}×${m.heightPx}',
+                  style:
+                      TextStyle(fontSize: 10, color: Q2Theme.secondary(context)),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (!isLocal && isActive) ...[
                   const SizedBox(height: 4),
-                  _buildInsideModeSelector(m.device, placement),
+                  Q2PlacementSwitcher(
+                    kind: placement.kind,
+                    onChanged: (kind) {
+                      if (kind == Q2PlacementKind.lent) {
+                        setPlacement(
+                          m.device,
+                          Q2Placement(
+                            kind: Q2PlacementKind.lent,
+                            host: 'local',
+                            monitorDevice: m.device,
+                            hostMonitorIndex: m.index,
+                          ),
+                        );
+                      } else if (kind == Q2PlacementKind.insideWindow) {
+                        setPlacement(
+                            m.device,
+                            const Q2Placement(
+                                kind: Q2PlacementKind.insideWindow));
+                      } else {
+                        setPlacement(m.device,
+                            const Q2Placement(kind: Q2PlacementKind.beside));
+                      }
+                    },
+                  ),
+                  if (placement.kind == Q2PlacementKind.insideWindow ||
+                      placement.kind == Q2PlacementKind.insideFullscreen) ...[
+                    const SizedBox(height: 4),
+                    _buildInsideModeSelector(m.device, placement),
+                  ],
                 ],
               ],
             ],

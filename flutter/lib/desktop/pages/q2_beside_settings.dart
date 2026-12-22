@@ -1,10 +1,122 @@
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/desktop/pages/q2_canvas_editor.dart';
 import 'package:flutter_hbb/desktop/q2/q2_models.dart';
 import 'package:flutter_hbb/desktop/q2/q2_theme.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+
+const List<MapEntry<String, String>> kDefaultPlacementChoices = [
+  MapEntry('beside', 'Beside'),
+  MapEntry('inside-windowed', 'Inside (windowed)'),
+  MapEntry('inside-fullscreen', 'Inside (fullscreen)'),
+  MapEntry('lent', 'Lent'),
+];
+
+String normalizeDefaultPlacement(String raw) {
+  final value = raw.trim().toLowerCase();
+  for (final choice in kDefaultPlacementChoices) {
+    if (choice.key == value) return choice.key;
+  }
+  if (value.contains('fullscreen')) return 'inside-fullscreen';
+  if (value.startsWith('inside')) return 'inside-windowed';
+  if (value == 'lent') return 'lent';
+  return 'beside';
+}
+
+String pairedPeerCaption({
+  required String id,
+  String hostname = '',
+  String alias = '',
+}) {
+  final name = displayNameFor(id: id, hostname: hostname, alias: alias);
+  if (name == id) return id;
+  return '$name · $id';
+}
+
+class Q2DefaultPlacementSelector extends StatelessWidget {
+  final String value;
+  final ValueChanged<String> onChanged;
+
+  const Q2DefaultPlacementSelector({
+    Key? key,
+    required this.value,
+    required this.onChanged,
+  }) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = normalizeDefaultPlacement(value);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Default placement',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: Q2Theme.text(context),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final choice in kDefaultPlacementChoices)
+              _PlacementChoiceChip(
+                label: choice.value,
+                selected: selected == choice.key,
+                onTap: () => onChanged(choice.key),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _PlacementChoiceChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _PlacementChoiceChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? Q2Theme.accent : Colors.transparent,
+      borderRadius: BorderRadius.circular(9),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(9),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
+              color: selected ? Q2Theme.accent : Q2Theme.border(context),
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: selected ? const Color(0xFF082016) : Q2Theme.text(context),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// Settings tab for q2 Beside placement (R-INPUT-4, R-INPUT-5, R-INPUT-6).
 /// Every option maps to a Config key. The control thread re-reads them live.
@@ -61,12 +173,15 @@ class _Q2BesideSettingsState extends State<Q2BesideSettings> {
           title: 'Placement and video',
           child: Column(
             children: [
-              _textOption(
-                context,
-                label: 'Default placement',
-                optionKey: 'q2-placement-default',
-                hint: 'beside',
-                helper: 'beside, inside-windowed, inside-fullscreen, or lent',
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Q2DefaultPlacementSelector(
+                  value: _opt('q2-placement-default'),
+                  onChanged: (next) async {
+                    await _set('q2-placement-default', next);
+                    if (mounted) setState(() {});
+                  },
+                ),
               ),
               _boolOption(context, 'Auto-connect after start', 'q2-auto-connect',
                   defaultValue: true),
@@ -156,6 +271,21 @@ class _Q2BesideSettingsState extends State<Q2BesideSettings> {
     );
   }
 
+  String _pairedPeerLabel(String id) {
+    try {
+      for (final peer in gFFI.lanPeersModel.peers) {
+        if (peer.id == id) {
+          return pairedPeerCaption(
+            id: id,
+            hostname: peer.hostname,
+            alias: peer.alias,
+          );
+        }
+      }
+    } catch (_) {}
+    return id;
+  }
+
   Widget _pairingBody(BuildContext context) {
     final paired = parsePairedIds(_opt('q2-paired'));
     if (paired.isEmpty) {
@@ -174,7 +304,7 @@ class _Q2BesideSettingsState extends State<Q2BesideSettings> {
                     const Q2StatusPill(label: 'Paired', color: Q2Theme.accent),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text(id,
+                      child: Text(_pairedPeerLabel(id),
                           style: TextStyle(color: Q2Theme.text(context))),
                     ),
                     Q2ActionButton(

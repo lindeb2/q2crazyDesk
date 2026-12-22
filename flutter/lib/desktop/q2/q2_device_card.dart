@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/desktop/q2/q2_models.dart';
 import 'package:flutter_hbb/desktop/q2/q2_theme.dart';
+import 'package:flutter_hbb/desktop/q2/q2_workspace_chrome.dart';
 
 class Q2DeviceCardData {
   final String id;
@@ -60,10 +61,14 @@ class Q2DeviceCard extends StatelessWidget {
     return Icons.desktop_windows;
   }
 
-  Color get _placementColor {
-    if (data.placementLabel.startsWith('Inside')) return Q2Theme.inside;
-    if (data.placementLabel == 'Lent') return Q2Theme.lent;
-    return Q2Theme.available;
+  Q2PlacementKind get _placementKind {
+    if (data.placementLabel.startsWith('Inside')) {
+      return data.placementLabel.toLowerCase().contains('fullscreen')
+          ? Q2PlacementKind.insideFullscreen
+          : Q2PlacementKind.insideWindow;
+    }
+    if (data.placementLabel == 'Lent') return Q2PlacementKind.lent;
+    return Q2PlacementKind.beside;
   }
 
   @override
@@ -142,11 +147,6 @@ class Q2DeviceCard extends StatelessWidget {
                   label: data.paired ? 'Paired' : 'Unpaired',
                   color: data.paired ? Q2Theme.accent : Q2Theme.unpaired,
                 ),
-              if (!data.isLocal)
-                Q2StatusPill(
-                  label: data.placementLabel,
-                  color: _placementColor,
-                ),
             ],
           ),
           if (!data.isLocal) ...[
@@ -160,62 +160,88 @@ class Q2DeviceCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 12),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                if (data.online && data.paired)
+            if (data.paired) ...[
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (data.online)
+                    Q2ActionButton(
+                      label: 'Connect',
+                      icon: Icons.login,
+                      filled: true,
+                      onPressed: onConnect,
+                    ),
+                  if (!data.online)
+                    Q2ActionButton(
+                      label: data.waking ? 'Waking…' : 'Wake',
+                      icon: Icons.alarm,
+                      onPressed: data.waking ? null : onWake,
+                    ),
+                  if (data.online)
+                    Q2PlacementSwitcher(
+                      kind: _placementKind,
+                      onChanged: (kind) {
+                        if (kind == Q2PlacementKind.lent) {
+                          onLent?.call();
+                        } else if (kind == Q2PlacementKind.insideWindow ||
+                            kind == Q2PlacementKind.insideFullscreen) {
+                          onInside?.call();
+                        } else {
+                          onBeside?.call();
+                        }
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  if (data.online)
+                    Q2ActionButton(
+                      label: 'Files',
+                      icon: Icons.folder_open,
+                      onPressed: onFiles,
+                    ),
                   Q2ActionButton(
-                    label: 'Connect',
-                    icon: Icons.login,
+                    label: 'Manage',
+                    icon: Icons.tune,
+                    onPressed: onManage,
+                  ),
+                  Q2ActionButton(
+                    label: 'Unpair',
+                    icon: Icons.link_off,
+                    onPressed: onPair,
+                  ),
+                ],
+              ),
+            ] else
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  Q2ActionButton(
+                    label: 'Pair',
+                    icon: Icons.link,
                     filled: true,
-                    onPressed: onConnect,
+                    onPressed: onPair,
                   ),
-                if (data.online && data.paired)
+                  if (!data.online)
+                    Q2ActionButton(
+                      label: data.waking ? 'Waking…' : 'Wake',
+                      icon: Icons.alarm,
+                      onPressed: data.waking ? null : onWake,
+                    ),
                   Q2ActionButton(
-                    label: data.placementLabel == 'Beside' ? 'Beside on' : 'Beside',
-                    icon: Icons.swap_horiz,
-                    color: Q2Theme.online,
-                    onPressed: onBeside,
+                    label: 'Manage',
+                    icon: Icons.tune,
+                    onPressed: onManage,
                   ),
-                if (data.online && data.paired)
-                  Q2ActionButton(
-                    label: 'Inside',
-                    icon: Icons.web_asset,
-                    color: Q2Theme.inside,
-                    onPressed: onInside,
-                  ),
-                if (data.online && data.paired)
-                  Q2ActionButton(
-                    label: 'Lent',
-                    icon: Icons.desktop_access_disabled_outlined,
-                    color: Q2Theme.lent,
-                    onPressed: onLent,
-                  ),
-                if (data.online && data.paired)
-                  Q2ActionButton(
-                    label: 'Files',
-                    icon: Icons.folder_open,
-                    onPressed: onFiles,
-                  ),
-                if (!data.online)
-                  Q2ActionButton(
-                    label: data.waking ? 'Waking…' : 'Wake',
-                    icon: Icons.alarm,
-                    onPressed: data.waking ? null : onWake,
-                  ),
-                Q2ActionButton(
-                  label: data.paired ? 'Unpair' : 'Pair',
-                  icon: data.paired ? Icons.link_off : Icons.link,
-                  onPressed: onPair,
-                ),
-                Q2ActionButton(
-                  label: 'Manage',
-                  icon: Icons.tune,
-                  onPressed: onManage,
-                ),
-              ],
-            ),
+                ],
+              ),
           ],
         ],
       ),
