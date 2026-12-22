@@ -79,19 +79,30 @@ pub fn apply_whitelist() {
 /// True when `mac` is stored for a paired Tailscale peer, either in
 /// `q2-device-macs` (`ip=mac`) or `q2-wol-mac-<ip>`.
 pub fn paired_peer_has_mac(mac: q2_wake::MacAddr) -> bool {
-    if let Some(id) = q2_wake::peer_for_mac(&Config::get_option("q2-device-macs"), mac) {
-        if is_paired_peer(id) {
+    let paired = Config::get_option(PAIRED_KEY);
+    let device_macs = Config::get_option("q2-device-macs");
+    paired_peer_has_mac_in(&paired, &device_macs, mac, |id| {
+        Config::get_option(&format!("q2-wol-mac-{id}"))
+    })
+}
+
+fn paired_peer_has_mac_in(
+    paired_csv: &str,
+    device_macs: &str,
+    mac: q2_wake::MacAddr,
+    mut wol_mac_for: impl FnMut(&str) -> String,
+) -> bool {
+    if let Some(id) = q2_wake::peer_for_mac(device_macs, mac) {
+        if is_paired_peer_in(paired_csv, id) {
             return true;
         }
     }
-    let paired = Config::get_option(PAIRED_KEY);
-    for id in paired.split(',') {
+    for id in paired_csv.split(',') {
         let id = id.trim();
-        if id.is_empty() || !is_paired_peer(id) {
+        if id.is_empty() || !is_paired_peer_in(paired_csv, id) {
             continue;
         }
-        let stored = Config::get_option(&format!("q2-wol-mac-{id}"));
-        if q2_wake::MacAddr::parse(stored.trim()) == Some(mac) {
+        if q2_wake::MacAddr::parse(wol_mac_for(id).trim()) == Some(mac) {
             return true;
         }
     }
@@ -99,11 +110,15 @@ pub fn paired_peer_has_mac(mac: q2_wake::MacAddr) -> bool {
 }
 
 pub fn is_paired_peer(ip: &str) -> bool {
+    is_paired_peer_in(&Config::get_option(PAIRED_KEY), ip)
+}
+
+fn is_paired_peer_in(paired_csv: &str, ip: &str) -> bool {
     // `ip` is the socket address, never a name the client typed.
-    let Ok(addr) = ip.parse::<Ipv4Addr>() else {
+    let Ok(addr) = ip.parse::<std::net::IpAddr>() else {
         return false;
     };
-    q2_net::service_allowed(&Config::get_option(PAIRED_KEY), addr)
+    q2_net::service_allowed_addr(paired_csv, addr)
 }
 
 pub fn refresh() {
@@ -141,6 +156,57 @@ pub fn refresh() {
             }
             notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passwordless_login_gate_rechecks_pairing_and_rejects_hostile_addresses() {
+        let pair = "100.64.0.2";
+        assert!(is_paired_peer_in(pair, "100.64.0.2"));
+        assert!(!is_paired_peer_in("", "100.64.0.2"));
+        assert!(!is_paired_peer_in(pair, "100.64.0.3"));
+        assert!(!is_paired_peer_in(pair, "192.168.1.9"));
+        assert!(!is_paired_peer_in(pair, "10.0.0.2"));
+        assert!(!is_paired_peer_in(pair, "fd7a:115c::2"));
+        assert!(!is_paired_peer_in(
+            "broken,100.64.0.2/32,fd7a:115c::2,192.168.1.9",
+            "100.64.0.2"
+        ));
+    }
+
+    #[test]
+    fn wake_mac_authorization_is_revoked_when_its_peer_is_unpaired() {
+        let mac = q2_wake::MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
+        let device_macs = "100.64.0.2=aa:bb:cc:dd:ee:ff";
+        assert!(paired_peer_has_mac_in(
+            "100.64.0.2",
+            device_macs,
+            mac,
+            |_| { String::new() }
+        ));
+        assert!(!paired_peer_has_mac_in("", device_macs, mac, |_| {
+            String::new()
+        }));
+        assert!(!paired_peer_has_mac_in(
+            "192.168.1.9",
+            "192.168.1.9=aa:bb:cc:dd:ee:ff",
+            mac,
+            |_| String::new()
+        ));
+
+        assert!(paired_peer_has_mac_in(
+            "100.64.0.2",
+            "",
+            mac,
+            |_: &str| "aa:bb:cc:dd:ee:ff".to_owned()
+        ));
+        assert!(!paired_peer_has_mac_in("", "", mac, |_| {
+            "aa:bb:cc:dd:ee:ff".to_owned()
+        }));
     }
 }
 

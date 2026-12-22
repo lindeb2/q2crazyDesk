@@ -110,10 +110,11 @@ pub fn sync_layout_with_peer(addr: SocketAddr, timeout: Duration) {
 /// Paired Tailscale addresses only. The socket is on every interface so the
 /// tailnet address can connect; the source address is what authorizes it.
 pub fn paired_allow() -> Allow {
-    Arc::new(|ip| match ip {
-        IpAddr::V4(v4) => crate::q2_peers::is_paired_peer(&v4.to_string()),
-        IpAddr::V6(_) => false,
-    })
+    paired_allow_with(|| Config::get_option(crate::q2_peers::PAIRED_KEY))
+}
+
+fn paired_allow_with(read_paired: impl Fn() -> String + Send + Sync + 'static) -> Allow {
+    Arc::new(move |ip| q2_net::service_allowed_addr(&read_paired(), ip))
 }
 
 pub fn start() {
@@ -198,4 +199,27 @@ pub fn panels() -> Vec<OsPanel> {
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn panels() -> Vec<OsPanel> {
     Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paired_allow_rechecks_unpairing_for_both_q2_ports() {
+        assert_eq!(service::PORT, 21130);
+        assert_eq!(service::CLAIM_PORT, 21131);
+
+        let current = Arc::new(std::sync::Mutex::new("100.64.0.2".to_owned()));
+        let allow = paired_allow_with({
+            let current = Arc::clone(&current);
+            move || current.lock().unwrap().clone()
+        });
+        let trusted = IpAddr::V4("100.64.0.2".parse().unwrap());
+        assert!(allow(trusted));
+
+        *current.lock().unwrap() = String::new();
+        assert!(!allow(trusted));
+        assert!(!allow(IpAddr::V6("fd7a:115c::2".parse().unwrap())));
+    }
 }

@@ -1,7 +1,7 @@
 //! Tailscale peer list and the 100.64.0.0/10 filter (R-NET).
 
 use std::io::{self, Read};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -121,6 +121,14 @@ pub fn is_paired_ip(csv: &str, ip: Ipv4Addr) -> bool {
 /// it was written into the list. Only an explicit paired Tailscale IPv4 passes.
 pub fn service_allowed(paired_csv: &str, ip: Ipv4Addr) -> bool {
     is_paired_ip(paired_csv, ip)
+}
+
+/// Service gate for a socket address. q2 services accept paired Tailscale IPv4 only.
+pub fn service_allowed_addr(paired_csv: &str, ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => service_allowed(paired_csv, ip),
+        IpAddr::V6(_) => false,
+    }
 }
 
 pub fn parse_status_json(json: &str) -> Result<Status, serde_json::Error> {
@@ -379,6 +387,36 @@ mod tests {
         assert!(service_allowed(
             "100.64.0.2, 100.90.1.8",
             Ipv4Addr::new(100, 90, 1, 8)
+        ));
+    }
+
+    #[test]
+    fn unpairing_immediately_removes_the_ip_from_service_and_whitelist() {
+        let ip = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2));
+        let paired = "100.64.0.2";
+        assert!(service_allowed_addr(paired, ip));
+        assert_eq!(paired_whitelist(paired), "100.64.0.2");
+
+        let unpaired = "";
+        assert!(!service_allowed_addr(unpaired, ip));
+        assert_eq!(paired_whitelist(unpaired), "127.0.0.1");
+    }
+
+    #[test]
+    fn hostile_and_malformed_pair_entries_fail_closed() {
+        let malformed = "100.64.0.2/32,fd7a:115c::2,192.168.1.9,10.0.0.2,broken";
+        assert_eq!(paired_whitelist(malformed), "127.0.0.1");
+        assert!(!service_allowed_addr(
+            malformed,
+            IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2))
+        ));
+        assert!(!service_allowed_addr(
+            malformed,
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 9))
+        ));
+        assert!(!service_allowed_addr(
+            "100.64.0.2",
+            IpAddr::V6("fd7a:115c::2".parse().unwrap())
         ));
     }
 
