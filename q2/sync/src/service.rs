@@ -461,13 +461,25 @@ mod tests {
 
     #[test]
     fn wake_relay_sends_packet_and_reports_status() {
-        let server = start(true, vec![]);
-        let res = send_wake_relay(
-            server.local_addr(),
-            Duration::from_secs(2),
-            [0x11, 0x22, 0x33, 0x44, 0x55, 0x66],
-        );
+        let seen = Arc::new(std::sync::Mutex::new(None::<[u8; 6]>));
+        let seen_clone = seen.clone();
+        let mac = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        let server = serve_with(
+            "127.0.0.1:0".parse().unwrap(),
+            Arc::new(|_| true),
+            Arc::new(Vec::new),
+            Arc::new(|_| false),
+            Arc::new(|| None),
+            Arc::new(|_, doc| (true, Some(doc))),
+            Arc::new(move |got| {
+                *seen_clone.lock().unwrap() = Some(got);
+                true
+            }),
+        )
+        .unwrap();
+        let res = send_wake_relay(server.local_addr(), Duration::from_secs(2), mac);
         assert!(res.unwrap());
+        assert_eq!(*seen.lock().unwrap(), Some(mac));
         server.stop();
     }
 }
