@@ -33,7 +33,6 @@ class _Q2DiagnosticsViewState extends State<Q2DiagnosticsView> {
     final paired = parsePairedIds(_opt('q2-paired'));
     final layout = parseLayoutDoc(_opt('q2-layout-doc'));
     final placement = _opt('q2-placement-default');
-    final lanFallback = _opt('q2-allow-lan-fallback') == 'Y';
     final logPath = _opt('q2-log-path');
     final peers = gFFI.lanPeersModel.peers;
 
@@ -43,12 +42,8 @@ class _Q2DiagnosticsViewState extends State<Q2DiagnosticsView> {
         _section(context, 'Network', [
           _row(context, 'Transport', 'Tailscale direct IP, port 21118'),
           _row(context, 'Encryption', 'Tailscale WireGuard on 100.64.0.0/10'),
-          _row(
-            context,
-            'LAN fallback',
-            lanFallback ? 'Enabled — unencrypted' : 'Off',
-            color: lanFallback ? Q2Theme.unpaired : Q2Theme.online,
-          ),
+          _row(context, 'LAN fallback', 'Off (Tailscale only)',
+              color: Q2Theme.online),
           _row(
             context,
             'Tailscale',

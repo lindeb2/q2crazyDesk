@@ -14,11 +14,7 @@ bool isTailscalePeerId(String id) {
 }
 
 Set<String> parsePairedIds(String raw) {
-  return raw
-      .split(',')
-      .map((s) => s.trim())
-      .where(isTailscalePeerId)
-      .toSet();
+  return raw.split(',').map((s) => s.trim()).where(isTailscalePeerId).toSet();
 }
 
 String encodePairedIds(Set<String> ids) {
@@ -85,7 +81,7 @@ class Q2Placement {
       case Q2PlacementKind.lent:
         return 'lent';
       case Q2PlacementKind.inactive:
-        return 'beside';
+        return 'inactive';
     }
   }
 
@@ -120,8 +116,9 @@ class Q2Placement {
           }
         };
       case Q2PlacementKind.beside:
-      case Q2PlacementKind.inactive:
         return 'Beside';
+      case Q2PlacementKind.inactive:
+        return 'Inactive';
     }
   }
 
@@ -156,7 +153,8 @@ class Q2Placement {
           final mode = inside['mode'];
           if (mode is Map && mode.containsKey('Fullscreen')) {
             final idx = (mode['Fullscreen'] is Map)
-                ? ((mode['Fullscreen']['host_monitor_index'] as num?)?.toInt() ??
+                ? ((mode['Fullscreen']['host_monitor_index'] as num?)
+                        ?.toInt() ??
                     0)
                 : 0;
             return Q2Placement(
@@ -230,6 +228,42 @@ class Q2Monitor {
         'scale': 1.0,
         'override_physical_mm': null,
       };
+}
+
+class Q2CanvasView {
+  final double scale;
+  final double panX;
+  final double panY;
+
+  const Q2CanvasView(this.scale, this.panX, this.panY);
+}
+
+Q2CanvasView fitCanvasView(
+  List<Q2Monitor> monitors, {
+  required double width,
+  required double height,
+}) {
+  if (monitors.isEmpty || width <= 0 || height <= 0) {
+    return const Q2CanvasView(0.45, 0, 0);
+  }
+  const horizontalPadding = 96.0;
+  const verticalPadding = 70.0;
+  const originX = 48.0;
+  const originY = 36.0;
+  final minX = monitors.map((m) => m.xMm).reduce(min);
+  final minY = monitors.map((m) => m.yMm).reduce(min);
+  final maxX = monitors.map((m) => m.xMm + m.widthMm).reduce(max);
+  final maxY = monitors.map((m) => m.yMm + m.heightMm).reduce(max);
+  final contentWidth = max(1.0, maxX - minX);
+  final contentHeight = max(1.0, maxY - minY);
+  final scale = min(
+    0.7,
+    min((width - horizontalPadding) / contentWidth,
+        (height - verticalPadding) / contentHeight),
+  ).clamp(0.12, 0.7).toDouble();
+  final panX = (width - contentWidth * scale) / 2 - originX - minX * scale;
+  final panY = (height - contentHeight * scale) / 2 - originY - minY * scale;
+  return Q2CanvasView(scale, panX, panY);
 }
 
 class Q2LayoutDoc {
@@ -358,6 +392,14 @@ List<Map<String, dynamic>> computeEdgeLinks(List<Q2Monitor> monitors,
             'to': {'device': b.device, 'local_index': b.index},
             'to_edge': 'Left',
           });
+          links.add({
+            'from': {'device': b.device, 'local_index': b.index},
+            'from_edge': 'Left',
+            'from_along0': y0 - b.yMm,
+            'from_along1': y1 - b.yMm,
+            'to': {'device': a.device, 'local_index': a.index},
+            'to_edge': 'Right',
+          });
         }
       }
       if ((b.yMm - aBottom).abs() <= gapMm) {
@@ -371,6 +413,14 @@ List<Map<String, dynamic>> computeEdgeLinks(List<Q2Monitor> monitors,
             'from_along1': x1 - a.xMm,
             'to': {'device': b.device, 'local_index': b.index},
             'to_edge': 'Top',
+          });
+          links.add({
+            'from': {'device': b.device, 'local_index': b.index},
+            'from_edge': 'Top',
+            'from_along0': x0 - b.xMm,
+            'from_along1': x1 - b.xMm,
+            'to': {'device': a.device, 'local_index': a.index},
+            'to_edge': 'Bottom',
           });
         }
       }
@@ -406,7 +456,10 @@ List<Map<String, dynamic>> parsePanelList(String raw) {
   try {
     final parsed = jsonDecode(raw);
     if (parsed is! List) return [];
-    return parsed.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    return parsed
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
   } catch (_) {
     return [];
   }

@@ -163,6 +163,7 @@ pub enum InsideMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Placement {
     Beside,
+    Inactive,
     Inside {
         host: DeviceId,
         mode: InsideMode,
@@ -287,7 +288,7 @@ pub fn canvas_acceptable(canvas: &Canvas) -> bool {
             return false;
         }
         match placement {
-            Placement::Beside => {}
+            Placement::Beside | Placement::Inactive => {}
             Placement::Inside {
                 host, window_mm, ..
             } => {

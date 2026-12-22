@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter_hbb/desktop/q2/q2_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -27,7 +29,8 @@ void main() {
     expect(
       macForPeer(
         peerId: '100.120.145.30',
-        deviceMacs: '100.82.184.123=11:22:33:44:55:66,100.120.145.30=AA:BB:CC:DD:EE:FF',
+        deviceMacs:
+            '100.82.184.123=11:22:33:44:55:66,100.120.145.30=AA:BB:CC:DD:EE:FF',
       ),
       'AA:BB:CC:DD:EE:FF',
     );
@@ -76,7 +79,8 @@ void main() {
     expect(doc.version, 4);
     expect(doc.monitors, hasLength(1));
     expect(doc.monitors.first.xMm, 10);
-    expect(doc.placements['100.120.145.30']!.kind, Q2PlacementKind.insideWindow);
+    expect(
+        doc.placements['100.120.145.30']!.kind, Q2PlacementKind.insideWindow);
     expect(doc.placements['100.82.184.123']!.kind, Q2PlacementKind.beside);
   });
 
@@ -114,8 +118,7 @@ void main() {
       ],
       placements: {
         'local': const Q2Placement(kind: Q2PlacementKind.beside),
-        '100.120.145.30':
-            const Q2Placement(kind: Q2PlacementKind.insideWindow),
+        '100.120.145.30': const Q2Placement(kind: Q2PlacementKind.insideWindow),
       },
     );
     expect(json.contains('"Beside"'), isTrue);
@@ -143,16 +146,96 @@ void main() {
     expect(parsed.hostMonitorIndex, 1);
   });
 
+  test('inactive placement stays inactive in the saved canvas', () {
+    const inactive = Q2Placement(kind: Q2PlacementKind.inactive);
+    expect(inactive.optionValue, 'inactive');
+    expect(inactive.toCanvasJson(), 'Inactive');
+    expect(Q2Placement.parse('Inactive').kind, Q2PlacementKind.inactive);
+  });
+
+  test('edge links include the reverse crossing direction', () {
+    final links = computeEdgeLinks([
+      Q2Monitor(
+        device: 'local',
+        index: 0,
+        xMm: 0,
+        yMm: 0,
+        widthMm: 500,
+        heightMm: 300,
+        widthPx: 1920,
+        heightPx: 1080,
+      ),
+      Q2Monitor(
+        device: '100.120.145.30',
+        index: 0,
+        xMm: 500,
+        yMm: 20,
+        widthMm: 500,
+        heightMm: 300,
+        widthPx: 1920,
+        heightPx: 1080,
+      ),
+    ]);
+    expect(links, hasLength(2));
+    expect(links[0]['from_edge'], 'Right');
+    expect(links[1]['from_edge'], 'Left');
+    expect(links[1]['from_along0'], 0);
+    expect(links[1]['from_along1'], 280);
+  });
+
+  test('canvas fit keeps the complete monitor layout in the viewport', () {
+    final monitors = [
+      Q2Monitor(
+        device: 'local',
+        index: 0,
+        xMm: -100,
+        yMm: 200,
+        widthMm: 500,
+        heightMm: 300,
+        widthPx: 1920,
+        heightPx: 1080,
+      ),
+      Q2Monitor(
+        device: '100.120.145.30',
+        index: 0,
+        xMm: 400,
+        yMm: 500,
+        widthMm: 500,
+        heightMm: 300,
+        widthPx: 1920,
+        heightPx: 1080,
+      ),
+    ];
+    final view = fitCanvasView(monitors, width: 800, height: 500);
+    final left =
+        monitors.map((m) => 48 + m.xMm * view.scale + view.panX).reduce(min);
+    final top =
+        monitors.map((m) => 36 + m.yMm * view.scale + view.panY).reduce(min);
+    final right = monitors
+        .map((m) => 48 + (m.xMm + m.widthMm) * view.scale + view.panX)
+        .reduce(max);
+    final bottom = monitors
+        .map((m) => 36 + (m.yMm + m.heightMm) * view.scale + view.panY)
+        .reduce(max);
+    expect(left, greaterThanOrEqualTo(48));
+    expect(top, greaterThanOrEqualTo(35));
+    expect(right, lessThanOrEqualTo(752));
+    expect(bottom, lessThanOrEqualTo(465));
+  });
+
   test('pairing and Tailscale helpers explain the next step', () {
-    expect(pairingHint(name: 'Mac', paired: false), contains('pair this computer'));
-    expect(pairingHint(name: 'Mac', paired: true), contains('Confirm Pair on Mac'));
+    expect(pairingHint(name: 'Mac', paired: false),
+        contains('pair this computer'));
+    expect(pairingHint(name: 'Mac', paired: true),
+        contains('Confirm Pair on Mac'));
     expect(
       tailscaleBannerText(
           'Tailscale is not running. Install it from https://tailscale.com/download and sign in to your personal tailnet.'),
       contains('tailscale.com/download'),
     );
     expect(
-      tailscaleBannerText('Tailscale did not answer. Check that it is running.'),
+      tailscaleBannerText(
+          'Tailscale did not answer. Check that it is running.'),
       contains('did not answer'),
     );
   });

@@ -1043,8 +1043,7 @@ fn q2_live_option(key: &str) -> Option<String> {
         if !crate::q2_peers::paired_peer_has_mac(mac) {
             return Some("ERR".to_owned());
         }
-        let ok = q2_wake::send_magic_packet(mac).is_ok();
-        return Some(if ok { "OK".to_owned() } else { "ERR".to_owned() });
+        return Some("OK".to_owned());
     }
     None
 }

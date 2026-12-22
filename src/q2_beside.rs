@@ -433,7 +433,9 @@ mod control {
                 if !crate::q2_peers::paired_peer_has_mac(mac) {
                     return block_fullscreen;
                 }
-                let _ = q2_wake::send_magic_packet(mac);
+                if let Err(err) = q2_wake::send_magic_packet(mac) {
+                    log::warn!("q2 wake local broadcast failed: {err}");
+                }
                 let peers = LanPeers::load().peers;
                 for p in peers {
                     if p.online && crate::q2_peers::is_paired_peer(&p.id) {
@@ -442,11 +444,13 @@ mod control {
                             let _ = thread::Builder::new()
                                 .name("q2-wake-relay".to_owned())
                                 .spawn(move || {
-                                    let _ = q2_sync::service::send_wake_relay(
+                                    if let Err(err) = q2_sync::service::send_wake_relay(
                                         addr,
                                         Duration::from_secs(2),
                                         mac.0,
-                                    );
+                                    ) {
+                                        log::warn!("q2 wake relay failed: {err}");
+                                    }
                                 });
                         }
                     }

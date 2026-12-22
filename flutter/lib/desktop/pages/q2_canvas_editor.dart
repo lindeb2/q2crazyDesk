@@ -24,8 +24,10 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
   final Set<String> _activeDevices = {'local'};
   int _version = 0;
   String _activeProfile = 'This computer';
-  double _scale = 0.28;
+  double _scale = 0.45;
   Offset _pan = Offset.zero;
+  bool _needsFit = true;
+  bool _fitScheduled = false;
   final Map<String, List<double>> _savedOrigins = {};
   String? _draggingId;
 
@@ -77,29 +79,28 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
 
   void setDeviceSessionActive(String device, bool active) {
     setState(() {
+      _needsFit = true;
       if (active) {
         _activeDevices.add(device);
         if (_placements[device] == null ||
             _placements[device]!.kind == Q2PlacementKind.inactive) {
-          _placements[device] =
-              const Q2Placement(kind: Q2PlacementKind.beside);
+          _placements[device] = const Q2Placement(kind: Q2PlacementKind.beside);
         }
         if (!_monitors.any((m) => m.device == device)) {
           _addPeerMonitor(device);
         }
       } else {
         _activeDevices.remove(device);
-        _placements[device] =
-            const Q2Placement(kind: Q2PlacementKind.inactive);
+        _placements[device] = const Q2Placement(kind: Q2PlacementKind.inactive);
       }
     });
     _saveAndSync();
   }
 
   void _addPeerMonitor(String device) {
-    final nextRightMm = _monitors.fold<double>(
-            0.0, (prev, m) => max(prev, m.xMm + m.widthMm)) +
-        15.0;
+    final nextRightMm =
+        _monitors.fold<double>(0.0, (prev, m) => max(prev, m.xMm + m.widthMm)) +
+            15.0;
     Peer? peer;
     for (final p in gFFI.lanPeersModel.peers) {
       if (p.id == device) {
@@ -139,7 +140,10 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
         changed = true;
       }
     }
-    if (changed) _updateProfileIndicator();
+    if (changed) {
+      _needsFit = true;
+      _updateProfileIndicator();
+    }
   }
 
   String _safeOption(String key) {
@@ -151,6 +155,7 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
   }
 
   void _loadLayout() {
+    _needsFit = true;
     _savedOrigins.clear();
     final parsed = parseLayoutDoc(_safeOption('q2-layout-doc'));
     _version = parsed.version;
@@ -181,7 +186,8 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
         );
         applyPanelSize(monitor, p);
         final saved = _savedOrigins['local:$idx'];
-        monitor.xMm = saved != null ? saved[0] : (idx * (monitor.widthMm + 8.0));
+        monitor.xMm =
+            saved != null ? saved[0] : (idx * (monitor.widthMm + 8.0));
         monitor.yMm = saved != null ? saved[1] : 0.0;
         _monitors.add(monitor);
       }
@@ -215,7 +221,13 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
     Future.microtask(() async {
       for (final peer in lanPeers) {
         if (!peer.online) continue;
-        final peerRaw = _safeOption('q2-peer-monitors:${peer.id}');
+        String peerRaw;
+        try {
+          peerRaw =
+              await bind.mainGetOption(key: 'q2-peer-monitors:${peer.id}');
+        } catch (_) {
+          continue;
+        }
         final list = parsePanelList(peerRaw);
         if (list.isEmpty || !mounted) continue;
         for (final m in _monitors) {
@@ -223,7 +235,7 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
             applyPanelSize(m, list[0]);
           }
         }
-        if (mounted) setState(() {});
+        if (mounted) setState(() => _needsFit = true);
       }
     });
 
@@ -372,22 +384,26 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
           IconButton(
             icon: const Icon(Icons.remove, size: 18),
             tooltip: 'Zoom out',
-            onPressed: () => setState(() => _scale = max(0.12, _scale - 0.04)),
+            onPressed: () => setState(() {
+              _needsFit = false;
+              _scale = max(0.12, _scale - 0.04);
+            }),
           ),
           Text('${(_scale * 360).round()}%',
-              style: TextStyle(fontSize: 12, color: Q2Theme.secondary(context))),
+              style:
+                  TextStyle(fontSize: 12, color: Q2Theme.secondary(context))),
           IconButton(
             icon: const Icon(Icons.add, size: 18),
             tooltip: 'Zoom in',
-            onPressed: () => setState(() => _scale = min(0.7, _scale + 0.04)),
+            onPressed: () => setState(() {
+              _needsFit = false;
+              _scale = min(0.7, _scale + 0.04);
+            }),
           ),
           IconButton(
             icon: const Icon(Icons.filter_center_focus, size: 18),
             tooltip: 'Reset view',
-            onPressed: () => setState(() {
-              _scale = 0.28;
-              _pan = Offset.zero;
-            }),
+            onPressed: () => setState(() => _needsFit = true),
           ),
           Q2ActionButton(
             label: 'Save layout',
@@ -405,55 +421,77 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
   }
 
   Widget _buildCanvas(BuildContext context) {
-    return GestureDetector(
-      onPanUpdate: (details) {
-        if (_draggingId != null) return;
-        setState(() => _pan += details.delta);
-      },
-      child: Container(
-        color: Q2Theme.bg(context),
-        child: ClipRect(
-          child: Stack(
-            children: [
-              CustomPaint(
-                size: Size.infinite,
-                painter: _GridAndLinksPainter(
-                  monitors: _monitors
-                      .where((m) => _activeDevices.contains(m.device))
-                      .toList(),
-                  scale: _scale,
-                  pan: _pan,
-                  dark: Q2Theme.isDark(context),
-                ),
-              ),
-              ..._monitors.map((m) => _buildDraggableMonitor(context, m)),
-              Positioned(
-                left: 16,
-                right: 16,
-                bottom: 14,
-                child: Text(
-                  'Drag to match the desk. Drop onto a screen for Inside. Use Lent to borrow that monitor. Linked edges are the exits.',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: Q2Theme.secondary(context),
+    return LayoutBuilder(builder: (context, constraints) {
+      if (_needsFit && !_fitScheduled) {
+        _fitScheduled = true;
+        final size = Size(constraints.maxWidth, constraints.maxHeight);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _fitScheduled = false;
+          if (!mounted || !_needsFit) return;
+          final view = fitCanvasView(
+            _monitors,
+            width: size.width,
+            height: size.height,
+          );
+          setState(() {
+            _scale = view.scale;
+            _pan = Offset(view.panX, view.panY);
+            _needsFit = false;
+          });
+        });
+      }
+      return GestureDetector(
+        onPanUpdate: (details) {
+          if (_draggingId != null) return;
+          setState(() {
+            _needsFit = false;
+            _pan += details.delta;
+          });
+        },
+        child: Container(
+          color: Q2Theme.bg(context),
+          child: ClipRect(
+            child: Stack(
+              children: [
+                CustomPaint(
+                  size: Size.infinite,
+                  painter: _GridAndLinksPainter(
+                    monitors: _monitors
+                        .where((m) => _activeDevices.contains(m.device))
+                        .toList(),
+                    scale: _scale,
+                    pan: _pan,
+                    dark: Q2Theme.isDark(context),
                   ),
                 ),
-              ),
-            ],
+                ..._monitors.map((m) => _buildDraggableMonitor(context, m)),
+                Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: 14,
+                  child: Text(
+                    'Drag to match the desk. Drop onto a screen for Inside. Use Lent to borrow that monitor. Linked edges are the exits.',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: Q2Theme.secondary(context),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-      ),
-    );
+      );
+    });
   }
 
   Widget _buildDraggableMonitor(BuildContext context, Q2Monitor m) {
     final left = 48.0 + m.xMm * _scale + _pan.dx;
     final top = 36.0 + m.yMm * _scale + _pan.dy;
     final width = max(92.0, m.widthMm * _scale);
-    final height =
-        max(m.device == 'local' ? 64.0 : 96.0, m.heightMm * _scale);
+    final height = max(m.device == 'local' ? 64.0 : 96.0, m.heightMm * _scale);
 
     final isLocal = m.device == 'local';
     final placement = placementOf(m.device);
@@ -501,7 +539,10 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
       left: left,
       top: top,
       child: GestureDetector(
-        onPanStart: (_) => _draggingId = m.id,
+        onPanStart: (_) {
+          _needsFit = false;
+          _draggingId = m.id;
+        },
         onPanUpdate: (details) {
           setState(() {
             m.xMm += details.delta.dx / _scale;
@@ -558,14 +599,14 @@ class Q2CanvasEditorState extends State<Q2CanvasEditor> {
               const Spacer(),
               Text(
                 '${m.widthMm.round()}×${m.heightMm.round()} mm',
-                style: TextStyle(
-                    fontSize: 10, color: Q2Theme.secondary(context)),
+                style:
+                    TextStyle(fontSize: 10, color: Q2Theme.secondary(context)),
                 overflow: TextOverflow.ellipsis,
               ),
               Text(
                 '${m.widthPx}×${m.heightPx}',
-                style: TextStyle(
-                    fontSize: 10, color: Q2Theme.secondary(context)),
+                style:
+                    TextStyle(fontSize: 10, color: Q2Theme.secondary(context)),
                 overflow: TextOverflow.ellipsis,
               ),
               if (!isLocal && isActive) ...[

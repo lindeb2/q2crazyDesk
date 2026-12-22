@@ -109,7 +109,7 @@ Toolchain pins match RustDesk 1.5.0 CI (`docs/DECISIONS.md` D-003, D-004):
 
 The helper regenerates the Flutter Rust bridge, sets the Visual Studio, vcpkg, and LLVM build environment, and runs the release build. It skips packaging the portable archive. The app is `flutter\build\windows\x64\runner\Release\rustdesk.exe` until rebranding lands.
 
-Measured on `win1` on 2026-12-22: the first successful release build took 7m 29s; an unchanged incremental build took 42.3s.
+Measured on `win1` on 2026-12-22: the first successful release build took 7m 29s; an unchanged incremental build took 42.3s. Rebuilding the Wave 2 changes took 98.7s.
 
 q2 unit tests (no Flutter):
 

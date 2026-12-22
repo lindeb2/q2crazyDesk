@@ -56,9 +56,12 @@ pub fn send_magic_packet(mac: MacAddr) -> std::io::Result<()> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
     socket.set_broadcast(true)?;
     let pkt = magic_packet(mac);
-    let _ = socket.send_to(&pkt, "255.255.255.255:9");
-    let _ = socket.send_to(&pkt, "255.255.255.255:7");
-    Ok(())
+    let port_9 = socket.send_to(&pkt, "255.255.255.255:9");
+    let port_7 = socket.send_to(&pkt, "255.255.255.255:7");
+    match (port_9, port_7) {
+        (Ok(_), _) | (_, Ok(_)) => Ok(()),
+        (Err(err), Err(_)) => Err(err),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

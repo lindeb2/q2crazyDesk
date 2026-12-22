@@ -216,10 +216,14 @@ class _Q2BesideSettingsState extends State<Q2BesideSettings> {
             onPressed: () async {
               final mac = controller.text.trim();
               if (mac.isEmpty) return;
-              await _set('q2-wake-trigger', mac);
               final res = _opt('q2-wake-peer:$mac');
-              BotToast.showText(
-                  text: res == 'OK' ? 'Wake packet sent' : 'Wake request queued');
+              if (res != 'OK') {
+                BotToast.showText(
+                    text: 'MAC is not registered to a paired device.');
+                return;
+              }
+              await _set('q2-wake-trigger', mac);
+              BotToast.showText(text: 'Wake request queued.');
             },
           ),
         ],

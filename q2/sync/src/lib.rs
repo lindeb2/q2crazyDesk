@@ -127,7 +127,8 @@ mod tests {
                             "borrower": "100.64.0.5",
                             "monitor": {"device": "local", "local_index": 0}
                         }
-                    }
+                    },
+                    "100.64.0.6": "Inactive"
                 },
                 "links": [
                     {
@@ -173,6 +174,10 @@ mod tests {
         assert!(matches!(
             doc.value.placement(&q2_layout::DeviceId("100.64.0.5".into())),
             q2_layout::Placement::Lent { .. }
+        ));
+        assert!(matches!(
+            doc.value.placement(&q2_layout::DeviceId("100.64.0.6".into())),
+            q2_layout::Placement::Inactive
         ));
         assert!(q2_layout::canvas_acceptable(&doc.value));
     }

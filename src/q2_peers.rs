@@ -24,6 +24,7 @@ const REFRESH_GAP: Duration = Duration::from_secs(10);
 static LAST_REFRESH: Mutex<Option<Instant>> = Mutex::new(None);
 static TAILSCALE_RUNNING: Mutex<bool> = Mutex::new(false);
 static TAILSCALE_ONLINE: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
+static CONSECUTIVE_TIMEOUTS: Mutex<u8> = Mutex::new(0);
 
 pub fn is_tailscale_running() -> bool {
     // The background refresh owns the Tailscale CLI. Calling it here blocked the
@@ -112,6 +113,7 @@ pub fn refresh() {
     apply_whitelist();
     match q2_net::read_status() {
         Ok(status) => {
+            *CONSECUTIVE_TIMEOUTS.lock().unwrap() = 0;
             let message = q2_net::status_message(&status).unwrap_or_default();
             *TAILSCALE_RUNNING.lock().unwrap() = message.is_empty();
             LocalConfig::set_flutter_option(NET_ERROR_KEY.to_owned(), message);
@@ -120,8 +122,17 @@ pub fn refresh() {
         Err(err) => {
             let already_up = *TAILSCALE_RUNNING.lock().unwrap();
             if matches!(err, q2_net::NetError::TimedOut) && already_up {
+                let mut timeouts = CONSECUTIVE_TIMEOUTS.lock().unwrap();
+                *timeouts = (*timeouts).saturating_add(1);
+                if *timeouts < 3 {
+                    return;
+                }
+                drop(timeouts);
+                LocalConfig::set_flutter_option(NET_ERROR_KEY.to_owned(), err.to_string());
+                notify();
                 return;
             }
+            *CONSECUTIVE_TIMEOUTS.lock().unwrap() = 0;
             *TAILSCALE_RUNNING.lock().unwrap() = false;
             let down = matches!(err, q2_net::NetError::TailscaleNotRunning);
             LocalConfig::set_flutter_option(NET_ERROR_KEY.to_owned(), err.to_string());

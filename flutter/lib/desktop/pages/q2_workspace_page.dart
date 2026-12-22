@@ -148,7 +148,7 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
             'Lent is on for ${_name(peer)}. That monitor becomes an extra display for this computer.');
   }
 
-  void _wake(Peer peer) {
+  Future<void> _wake(Peer peer) async {
     final mac = macForPeer(
       peerId: peer.id,
       deviceMacs: _opt('q2-device-macs'),
@@ -163,12 +163,19 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
     }
     setState(() => _waking.add(peer.id));
     final res = _opt('q2-wake-peer:$mac');
-    bind.mainSetOption(key: 'q2-wake-trigger', value: mac);
-    if (res == 'OK') {
-      BotToast.showText(text: 'Wake packet sent to ${_name(peer)}. Waiting for it to come online.');
-    } else {
-      BotToast.showText(text: 'Could not send the wake packet');
+    if (res != 'OK') {
+      setState(() => _waking.remove(peer.id));
+      BotToast.showText(text: 'MAC is not registered to a paired device.');
+      return;
     }
+    try {
+      await bind.mainSetOption(key: 'q2-wake-trigger', value: mac);
+    } catch (_) {
+      setState(() => _waking.remove(peer.id));
+      BotToast.showText(text: 'Could not queue the wake request.');
+      return;
+    }
+    BotToast.showText(text: 'Wake request queued for ${_name(peer)}.');
     Future.delayed(const Duration(seconds: 12), () {
       if (!mounted) return;
       setState(() => _waking.remove(peer.id));
@@ -290,7 +297,7 @@ class _Q2WorkspacePageState extends State<Q2WorkspacePage> {
                 onInside: () => _inside(peer),
                 onLent: () => _lent(peer),
                 onFiles: () => _connect(peer, files: true),
-                onWake: () => _wake(peer),
+                onWake: () => unawaited(_wake(peer)),
                 onPair: () => _setPaired(peer.id, !_paired.contains(peer.id)),
                 onManage: () => DesktopTabPage.onAddSetting(
                     initialPage: SettingsTabKey.q2beside),
